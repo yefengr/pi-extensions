@@ -165,7 +165,7 @@ export function overlayRowBudget(terminalRows: number): number {
 }
 
 /** 去掉原生列表末尾的空行，避免面板分隔线之间出现多余留白。 */
-export function trimTrailingBlank(lines: string[]): string[] {
+export function trimTrailingBlank(lines: readonly string[]): string[] {
   let end = lines.length;
   while (end > 0 && lines[end - 1]!.trim() === "") end--;
   return lines.slice(0, end);

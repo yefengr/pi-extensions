@@ -351,7 +351,7 @@ describe("SessionNavigatorHandler", () => {
 
   // Invoke the component factory captured by the handler's ui.custom call and
   // render it — the act (handle) stays explicit in each test.
-  function renderCapturedOverlay(ui: ReturnType<typeof makeUI>, width = 80): string[] {
+  function renderCapturedOverlay(ui: ReturnType<typeof makeUI>, width = 80): readonly string[] {
     const factory = ui.custom.mock.calls[0][0] as (
       tui: TUI,
       theme: ReturnType<typeof ansiTheme>,

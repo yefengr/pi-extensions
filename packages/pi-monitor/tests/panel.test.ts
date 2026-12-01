@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { type TestContext, it } from "node:test";
 import type { ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import { initTheme } from "@earendil-works/pi-coding-agent";
-import { visibleWidth, type KeybindingsManager, type TUI } from "@earendil-works/pi-tui";
+import { Markdown, visibleWidth, type KeybindingsManager, type TUI } from "@earendil-works/pi-tui";
 import { MonitorPanel } from "../src/panel.ts";
 import { panelAvailableRows } from "../src/panel-view.ts";
 import type { MonitorRuntime } from "../src/runtime.ts";
@@ -365,6 +365,30 @@ it("详情翻页受实际行数限制并可回到顶部", (t) => {
   assert.ok(topRange);
   assert.equal(topRange[1], "1", "上翻到底应回到第一行");
   assertWithinWidth(top, 80);
+});
+
+it("只读 Markdown 渲染结果可缓存并安全翻页", (t) => {
+  const runtime = new FakeRuntime();
+  runtime.list = [record()];
+  const lines = Array.from({ length: 30 }, (_, index) => `cached line ${index}`);
+  const original = [...lines];
+  Object.freeze(lines);
+  const render = t.mock.method(Markdown.prototype, "render", () => lines);
+  const { panel } = createPanel(t, runtime, { rows: 18, initialId: "task-1" });
+
+  const first = panel.render(80);
+  assert.ok(first.some((line) => line.includes("cached line 0")));
+  assert.deepEqual(panel.render(80), first);
+  assert.equal(render.mock.callCount(), 1, "同一缓存键只渲染一次 Markdown");
+
+  panel.handleInput("pageDown");
+  const scrolled = panel.render(80);
+  assert.ok(scrolled.some((line) => line.includes("cached line")), "翻页后仍有详情内容");
+  assert.ok(!scrolled.some((line) => line.includes("cached line 0")), "向下翻页应离开首行");
+  panel.handleInput("pageUp");
+  assert.deepEqual(panel.render(80), first, "向上翻页应回到缓存的首屏");
+  assert.equal(render.mock.callCount(), 1, "翻页不得重新渲染 Markdown");
+  assert.deepEqual(lines, original, "源渲染数组不得被修改");
 });
 
 it("主题变化后 invalidate 不残留旧颜色", (t) => {

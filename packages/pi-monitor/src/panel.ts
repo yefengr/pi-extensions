@@ -374,7 +374,7 @@ export class MonitorPanel implements Focusable {
     ].join(":");
     if (this.markdown?.key === key) return this.markdown.lines;
     const component = new Markdown(detailDocument(task), 0, 0, getMarkdownTheme());
-    const lines = component.render(width);
+    const lines = [...component.render(width)];
     this.markdown = { key, lines };
     return lines;
   }
