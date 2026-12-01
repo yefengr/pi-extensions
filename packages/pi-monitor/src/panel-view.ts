@@ -1,7 +1,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { projectLogFile } from "./logging.ts";
-import { formatClock, formatDuration, formatStamp, isActiveTask, oneLineText } from "./presentation.ts";
+import { deliveryLabel, formatClock, formatDuration, formatStamp, isActiveTask, oneLineText } from "./presentation.ts";
 import type { PanelKeymap } from "./panel-keymap.ts";
 import type { MonitorRecord, MonitorStatus } from "./types.ts";
 
@@ -96,11 +96,10 @@ export function detailDocument(task: MonitorRecord): string {
   const lines = [
     `## ${oneLineText(task.name)}`,
     "",
-    `\`${task.id.slice(0, 8)}\` · ${task.mode} · ${task.delivery} · **${STATUS_LABEL[task.status]}**`,
+    `\`${task.id.slice(0, 8)}\` · ${task.mode} · ${deliveryLabel(task.delivery)} · **${STATUS_LABEL[task.status]}**`,
     "",
     `- **目的**：${oneLineText(task.purpose)}`,
   ];
-  if (task.explanation) lines.push(`- **解释**：${oneLineText(task.explanation)}`);
   if (task.pauseReason) lines.push(`- **原因**：${oneLineText(task.pauseReason)}`);
   lines.push(`- **命令**：\`${oneLineText([task.command, ...task.args].join(" "))}\``);
   lines.push(`- **目录**：${task.cwd}`);

@@ -28,6 +28,7 @@ export interface MonitorDefinition {
   ownerSessionId: string;
   name: string;
   purpose: string;
+  /** 仅用于兼容 v1 快照和旧启动参数，不作为模型指令。 */
   explanation: string;
   mode: MonitorMode;
   delivery: DeliveryMode;
@@ -84,6 +85,11 @@ export interface EngineOptions {
   /** 日志为 best-effort 诊断数据，抛错不得影响调度与状态提交。 */
   log?: (task: MonitorRecord, entry: MonitorLogEntry) => void;
 }
+
+export type DeliveryCard = {
+  tasks: Array<{ name: string; eventCount: number; summaries: string[]; warnings: string[] }>;
+  expanded: string;
+};
 
 export interface DeliveryReceipt {
   ownerSessionId: string;

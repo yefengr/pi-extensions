@@ -1,7 +1,7 @@
 {
   "name": "@yefengr/pi-monitor",
   "version": "0.4.2",
-  "description": "Background command monitoring for Pi with one-shot or continuous checks and notification-only or explained delivery",
+  "description": "Background command monitoring for Pi with one-shot or continuous checks and session reminders",
   "type": "module",
   "language": "zh-CN",
   "license": "MIT",

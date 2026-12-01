@@ -297,7 +297,8 @@ export class MonitorRuntime {
       ? undefined
       : Math.max(1, Math.round((source.deadlineAt - source.createdAt) / 1_000));
     return this.start({
-      action: "start", name: source.name, purpose: source.purpose, explanation: source.explanation,
+      action: "start", name: source.name, purpose: source.purpose,
+      ...(source.explanation ? { explanation: source.explanation } : {}),
       mode: source.mode, delivery: source.delivery, command: source.command, args: source.args, cwd: source.cwd,
       intervalSeconds: source.intervalMs / 1_000, timeoutSeconds: source.timeoutMs / 1_000,
       ...(duration === undefined ? {} : { maxDurationSeconds: duration }),
@@ -391,7 +392,7 @@ export class MonitorRuntime {
     const immediate = records.some((task) => task.mode === "once" && this.deliverable(binding, task));
     binding.timer = setTimeout(() => {
       binding.timer = undefined;
-      this.flushExplanation(binding);
+      this.flushReminder(binding);
     }, immediate ? 0 : (this.deps.deliveryWindowMs ?? DELIVERY_WINDOW_MS));
   }
 
@@ -403,8 +404,8 @@ export class MonitorRuntime {
     for (const record of records) {
       if (record.delivery !== "notify" || !this.deliverable(binding, record)) continue;
       const deliverable = { ...record, pending: record.pending.filter((batch) => !binding.inFlight.has(batch.id)) };
-      const { content, receipt } = buildDelivery([deliverable], binding.owner, "notify");
-      this.pi.appendEntry(NOTIFICATION_TYPE, { content, receipt });
+      const { content, receipt, card } = buildDelivery([deliverable], binding.owner);
+      this.pi.appendEntry(NOTIFICATION_TYPE, { content, receipt, card });
       receipt.deliveries.forEach((item) => { item.batchIds.forEach((id) => { binding.inFlight.add(id); }); });
       this.onReceipt(receipt);
       const selected = new Set(receipt.deliveries.flatMap((item) => item.batchIds));
@@ -415,7 +416,7 @@ export class MonitorRuntime {
     }
   }
 
-  private flushExplanation(binding: Binding): void {
+  private flushReminder(binding: Binding): void {
     if (!this.isCurrent(binding) || !binding.ctx.isIdle() || binding.ctx.hasPendingMessages()) return;
     const records = binding.engine.records.filter((task) => task.delivery === "explain" && this.deliverable(binding, task))
       .map((task) => ({ ...task, pending: task.pending.filter((batch) => !binding.inFlight.has(batch.id)) }));
@@ -426,7 +427,7 @@ export class MonitorRuntime {
       const content = delivery.content;
       receipt = delivery.receipt;
       receipt.deliveries.forEach((item) => { item.batchIds.forEach((id) => { binding.inFlight.add(id); }); });
-      this.pi.sendMessage({ customType: RESULT_TYPE, content, display: true, details: receipt }, { deliverAs: "followUp", triggerTurn: true });
+      this.pi.sendMessage({ customType: RESULT_TYPE, content, display: true, details: { ...receipt, card: delivery.card } }, { deliverAs: "followUp", triggerTurn: true });
       receipt.deliveries.forEach((item) => {
         const task = records.find((candidate) => candidate.id === item.taskId);
         if (!task) return;

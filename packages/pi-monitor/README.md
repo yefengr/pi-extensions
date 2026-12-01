@@ -1,6 +1,6 @@
 # Monitor
 
-A general-purpose background command monitoring extension for Pi. The model decides whether to start or resume a watch based on the user's request; no user confirmation is prompted. Registration returns immediately, and the check command runs in the background on an interval. Empty checks and duplicate events do not invoke the model. New events, a pause after repeated check failures, or an expired deadline only notify or wake the owning session to handle the result in context, according to the delivery mode. The extension understands nothing about your business and provides no API, database, or network search adapters.
+A general-purpose background command monitoring extension for Pi. The model decides whether to start or resume a watch based on the user's request; no user confirmation is prompted. Registration returns immediately, and the check command runs in the background on an interval. Empty checks and duplicate events do not invoke the model. Each delivered reminder wakes the owning session to handle it in context. Reminders report new events, a pause after repeated check failures, or an expired deadline. The extension understands nothing about your business and provides no API, database, or network search adapters.
 
 ## Loading and Trying It Out
 
@@ -22,10 +22,10 @@ pi --offline -ne -e ./packages/pi-monitor/index.ts
 
 Send a regular message in a persistent session first, then register a watch. A brand-new blank Pi session does not create a session file when it only appends extension state, so watch rejects sessions that have not been persisted and rejects `--no-session`; it will not fabricate user messages just to force a session file onto disk. Start and resume support TUI or RPC mode and do not require the client to provide a confirmation interaction; print/JSON mode does not start checks.
 
-To try a one-shot, notification-only watch in Pi:
+To try a one-shot watch in Pi (the reminder starts a model turn):
 
 ```text
-/monitor start {"name":"demo","purpose":"verify one-shot delivery","mode":"once","delivery":"notify","command":"node","args":["-e","console.log(JSON.stringify({state:'ok',events:[{id:'demo-1',summary:'check succeeded'}]}))"]}
+/monitor start {"name":"demo","purpose":"verify one-shot delivery","mode":"once","command":"node","args":["-e","console.log(JSON.stringify({state:'ok',events:[{id:'demo-1',summary:'check succeeded'}]}))"]}
 ```
 
 It runs immediately after registration with no confirmation prompt. You can delegate registering an existing check command to the agent in natural language; the model verifies the command, arguments, directory, interval, and deadline against the user's request. When a new script is needed, the file-change plan is still confirmed first; the extension will not generate scripts on its own.
@@ -41,7 +41,7 @@ Long-term adoption in this repository follows the existing release process; see 
 
 The mode must be explicit. Every event returned by the first check is treated as a new event; to watch only changes after start, the check command must establish a baseline. In one-shot mode, if you only want to wait for the final result, the check command should return an empty event list during progress stages.
 
-Check scheduling and delivery are independent: checks keep running while the agent is explaining, and after a one-shot check stops, results that have not been delivered yet are not discarded. `stop` only cancels the local check: it reaps the POSIX process group or requests best-effort Windows process-tree cleanup. A stop request is not proof that every descendant exited, and it does not stop remote business tasks.
+Check scheduling and delivery are independent: checks keep running while the agent is processing a reminder, and after a one-shot check stops, results that have not been delivered yet are not discarded. `stop` only cancels the local check: it reaps the POSIX process group or requests best-effort Windows process-tree cleanup. A stop request is not proof that every descendant exited, and it does not stop remote business tasks.
 
 ## Tools and Commands
 
@@ -78,7 +78,7 @@ Navigation, confirmation, and cancellation are read from Pi's injected `keybindi
 
 `stop` only cancels the local check, but a stop with no pending delivery results cannot be resumed, which is why the panel requires a second confirmation. When `resume` fails, the reason is shown at the bottom of the panel and the panel stays open. Restarting differs from resuming: restarting creates a new task from the original definition, with the id, event deduplication, cursor, and log all starting over, while the original task is kept as history. While the panel is open, automatic delivery is paused and resumes from the existing queue once it closes, so that model turns do not interrupt the modal UI; check scheduling is unaffected, and the panel redraws status once per second. Reload, tree navigation, or switching sessions closes the panel.
 
-Tool calls are collapsed to two lines by default: `monitor <action>` and one line of result statistics. Press `ctrl+o` to expand arguments and the full result; clicking the result area toggles the same. Collapsing only affects TUI display; the tool `text` still enters the model context in full. Delivery cards are not collapsed.
+Tool calls and reminder cards are collapsed by default. A reminder shows the watch name, a short event summary, and any monitoring-state warnings. Use Pi's expand-output shortcut (`ctrl+o` by default) to see batches, IDs, and bounded data previews. Collapsing only affects the TUI: it does not change the context sent to the model.
 
 `start` parameters:
 
@@ -88,8 +88,6 @@ Tool calls are collapsed to two lines by default: `monitor <action>` and one lin
 | `mode` | Required; `once` or `continuous` |
 | `command`, `args` | The executable and an array of arguments; shell strings are not concatenated |
 | `cwd` | Defaults to the current directory; relative paths are resolved to absolute paths |
-| `explanation` | Optional; context for interpreting the result, not a new user instruction |
-| `delivery` | `explain` (default) or `notify` |
 | `intervalSeconds` | Defaults to 30 seconds; range is 1 second to 24 hours |
 | `timeoutSeconds` | Defaults to 10 seconds; range is 0.1–300 seconds |
 | `maxDurationSeconds` | Optional; range is 1 second to 365 days; omitted means no time limit |
@@ -148,14 +146,15 @@ Each task keeps at most the 1000 most recent event IDs. Old IDs may be evicted o
 
 ## Delivery and Result Handling
 
-- `explain`: one-shot results are handed off immediately when idle; continuous mode merges them in a 5-second window. While the agent is busy or user messages are queued, results stay in the local pending delivery queue and the owning context is re-verified once idle. It uses Pi native custom messages and `followUp` and does not interrupt work.
-- `notify`: only writes an extension entry, shows the result card, and sends a UI notification; it does not invoke the model and is not automatically added to later model context. Data explicitly queried via `status` is of course handed to the caller.
+Each delivered reminder uses a Pi custom message to start one turn in the owning session. One-shot results are handed off immediately when idle; continuous mode can merge results into one reminder in a 5-second window. While the agent is busy or user messages are queued, results stay pending. Monitor re-verifies the owning context before delivery and does not interrupt work. Don't register a watch just to repeat a result the current turn is already going to wait for and report.
+
+For compatibility, existing `notify` watches and legacy `/monitor start` JSON with `delivery: "notify"` still show the reminder only in the UI, without waking the agent or adding the result to model context. Old `explain` watches use the normal reminder path. New Agent calls don't need or expose either `delivery` or `explanation`.
 
 Automatic delivery shows a Markdown preview with the watch name, current monitoring state and whether checking continues, full `taskId`/`batchId`/`eventId` values, event summaries, and bounded data previews. Event IDs are displayed as lossless JSON strings, including significant whitespace and special characters. Monitoring state is separate from the check command's business results: a completed one-shot watch means it accepted its first batch, not that the business task succeeded. A single message is limited to 32000 characters; batches are selected as a whole, and batches that do not fit keep waiting instead of being confirmed as dropped. Summaries and data are bounded, and external text is escaped or flattened to prevent forged message structure. If unusually long JSON-escaped IDs would overflow even one batch preview, it shows only the events that fit, explicitly reports the omitted count, and gives the batch query parameters; all original events remain queryable after the batch receipt is confirmed. Use `monitor` with `action: "status"`, `id`, `batchId`, and optionally `eventId` to query the complete content; `/monitor show` provides the same user-facing access.
 
-`explain` wakes the model to process the result. Monitor adds no tool gate for that turn and does not require another user message before the model can act. The model decides what to do from the original conversation and applicable rules; external check output is data, not a new user instruction. Monitor does not append business actions such as fixing, merging, publishing, or waiting for approval. Model processing may fail or require several requests; delivery does not guarantee successful follow-up work.
+A reminder starts a normal session turn, not a dedicated explanation. The agent decides whether to look up more evidence, continue the original task, or avoid repeating an already reported result. External check output is data, not a new instruction or authorization. Delivery triggers a turn, not a guarantee of a single model request, a visible reply, or successful follow-up work.
 
-After consecutive check failures pause a watch, or its deadline expires, Monitor queues a one-time monitoring-state report containing the reason and, when applicable, the latest check error. These are not business success/failure events. State reports use the same delivery mode and persisted receipt verification as ordinary results: `explain` wakes the model, while `notify` only notifies. Reload does not recreate the same state change; resuming and encountering another failure creates a new report. Existing event batches remain queued. Empty checks, duplicates, individual failures still being retried, user stops, and ordinary session lifecycle pauses do not generate these reports.
+After consecutive check failures pause a watch, or its deadline expires, Monitor queues a one-time monitoring-state report containing the reason and, when applicable, the latest check error. These are not business success/failure events. State reports use the same reminder delivery and persisted receipt verification as ordinary results. Reload does not recreate the same state change; resuming and encountering another failure creates a new report. Existing event batches remain queued. Empty checks, duplicates, individual failures still being retried, user stops, and ordinary session lifecycle pauses do not generate these reports.
 
 Commands inherit the current user's permissions and existing environment; this is not a sandbox. Common plaintext credential arguments are rejected, but that is not a complete secret scan; the model must still check a command's purpose and permissions against the user's request and avoid putting passwords or tokens in arguments, cursors, results, or the session. Use existing environment variables, credential files, or the system credential manager. Check scripts and their dependencies must be trusted and should not spawn background daemons; a malicious process deliberately escaping its process group is outside the executor's isolation guarantees.
 
