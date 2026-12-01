@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.5.0
+
+- Show the child session's effective model and thinking level in the background Agents widget, including inherited settings and `off`. Shorten long model names before hiding the thinking level or terminal outcome on narrow terminals.
+- Replace the `twin` badge with a prompt-mode explanation in `/subagents:agents`, alongside the role's model, thinking, and conversation inheritance defaults.
+
 ## 0.4.4
 
 - Shorten the bundled `orchestrate-subagents` skill to the delegation, ownership, evidence, independent review, and recovery decisions required at dispatch time.

@@ -1,6 +1,6 @@
 {
   "name": "@yefengr/pi-monitor",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "Background command monitoring for Pi with one-shot or continuous checks and session reminders",
   "type": "module",
   "language": "zh-CN",
