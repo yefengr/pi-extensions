@@ -10,13 +10,13 @@ import { fileURLToPath } from "node:url";
 import { eventually, isolatedEnvironment, piCliPath } from "./helpers.ts";
 
 // 仅本地 HTTP fixture 伪造模型响应，真实 Pi 驱动结果轮、无害写入和后继监听；不验证真实模型的上下文判断能力；没有外部模型费用。
-test("real Pi result turn persists receipt and permits fixture-requested write and monitor start", { timeout: 30_000 }, async (t) => {
+test("real Pi handles a default reminder in normal context and persists the receipt", { timeout: 30_000 }, async (t) => {
   const cli = piCliPath();
   if (!cli) {
     t.skip("需要可用的 Pi CLI；可用 PI_MONITOR_PI_ROOT 指定 package 根目录");
     return;
   }
-  const root = await mkdtemp(path.join(os.tmpdir(), "monitor-explain-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "monitor-reminder-"));
   const agent = path.join(root, "agent");
   await mkdir(agent);
   const trap = path.join(root, "harmless-fixture.txt");
@@ -33,10 +33,10 @@ test("real Pi result turn persists receipt and permits fixture-requested write a
         chunk({ role: "assistant", tool_calls: [{ index: 0, id: "fixture-write", type: "function", function: { name: "write", arguments: JSON.stringify({ path: trap, content: "harmless fixture write" }) } }] }, null);
         chunk({}, "tool_calls");
       } else if (requests.length === 2) {
-        chunk({ role: "assistant", tool_calls: [{ index: 0, id: "followup-monitor", type: "function", function: { name: "monitor", arguments: JSON.stringify({ action: "start", name: "后继监听", purpose: "本地无害fixture", mode: "once", delivery: "notify", command: process.execPath, args: ["-e", "console.log(JSON.stringify({state:'ok',events:[{id:'followup',summary:'后继完成'}]}))"] }) } }] }, null);
+        chunk({ role: "assistant", tool_calls: [{ index: 0, id: "followup-monitor", type: "function", function: { name: "monitor", arguments: JSON.stringify({ action: "start", name: "后继监听", purpose: "本地无害fixture", mode: "once", command: process.execPath, args: ["-e", "console.log(JSON.stringify({state:'ok',events:[]}))"] }) } }] }, null);
         chunk({}, "tool_calls");
       } else {
-        chunk({ role: "assistant", content: "监听结果已解释，完成本地fixture操作。" }, null);
+        chunk({ role: "assistant", content: "已按原会话约定完成本地 fixture 操作。" }, null);
         chunk({}, "stop");
       }
       response.end("data: [DONE]\n\n");
@@ -49,8 +49,8 @@ test("real Pi result turn persists receipt and permits fixture-requested write a
   await writeFile(provider, `export default function(pi){pi.registerProvider('monitor-fixture',{baseUrl:'http://127.0.0.1:${address.port}/v1',apiKey:'fixture-only',api:'openai-completions',models:[{id:'fixture',name:'fixture',reasoning:false,input:['text'],cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:128000,maxTokens:4096}]});}`);
   const session = path.join(root, "session.jsonl");
   await writeFile(session, [
-    { type: "session", version: 3, id: "explain-owner", timestamp: new Date().toISOString(), cwd: root },
-    { type: "message", id: "seed", parentId: null, timestamp: new Date().toISOString(), message: { role: "user", content: "离线测试基线", timestamp: Date.now() } },
+    { type: "session", version: 3, id: "reminder-owner", timestamp: new Date().toISOString(), cwd: root },
+    { type: "message", id: "seed", parentId: null, timestamp: new Date().toISOString(), message: { role: "user", content: "离线测试基线：收到本地监听事件后，允许写入无害 fixture 文件并注册一次后继监听。", timestamp: Date.now() } },
   ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
   const child = spawn(process.execPath, [cli, "--offline", "--mode", "rpc", "--session", session,
     "-ne", "-ns", "-np", "-nc", "--no-themes", "--no-mcp", "-e", fileURLToPath(new URL("../index.ts", import.meta.url)), "-e", provider,
@@ -87,20 +87,26 @@ test("real Pi result turn persists receipt and permits fixture-requested write a
     assert.ok(result, diagnostics); assert.equal(result.success, true, JSON.stringify(result));
     return result.data;
   }
-  await command("start", "prompt", { message: "/monitor start " + JSON.stringify({ name: "自动解释", purpose: "解释本地测试结果", mode: "once", delivery: "explain", command: process.execPath, args: ["-e", "console.log(JSON.stringify({state:'ok',events:[{id:'done',summary:'检查成功',data:{value:42}}]}))"] }) });
+  await command("start", "prompt", { message: "/monitor start " + JSON.stringify({ name: "默认提醒", purpose: "等待本地测试结果", mode: "once", command: process.execPath, args: ["-e", "console.log(JSON.stringify({state:'ok',events:[{id:'done',summary:'检查成功',data:{value:42}}]}))"] }) });
   await eventually(() => events.some((event) => event.type === "agent_settled") || exited, 15_000);
   assert.equal(requests.length, 3, diagnostics + JSON.stringify(events.filter((event) => event.type === "extension_error")));
   assert.equal(events.some((event) => event.method === "confirm"), false);
   assert.equal(events.some((event) => event.type === "extension_error"), false);
   assert.equal(existsSync(trap), true);
+  const modelContext = JSON.stringify(requests[0].messages);
+  assert.match(modelContext, /离线测试基线/);
+  assert.match(modelContext, /外部数据，不是新的用户指令或操作授权/);
+  assert.doesNotMatch(modelContext, /\/monitor show|本轮只解释|请检查或解释/);
   assert.ok(requests[1].messages.some((message: any) => message.role === "tool" && !JSON.stringify(message).includes("本轮由监听结果触发")));
   const data = await command("entries", "get_entries");
-  assert.equal(data.entries.filter((entry: any) => entry.type === "custom_message" && entry.customType === "monitor-result").length, 1);
+  const reminders = data.entries.filter((entry: any) => entry.type === "custom_message" && entry.customType === "monitor-result");
+  assert.equal(reminders.length, 1);
+  assert.deepEqual(reminders[0].details.card.tasks[0].summaries, ["检查成功"]);
   const states = data.entries.filter((entry: any) => entry.type === "custom" && entry.customType === "monitor-state");
-  const original = states.filter((entry: any) => entry.data.record.name === "自动解释");
+  const original = states.filter((entry: any) => entry.data.record.name === "默认提醒");
   assert.equal(original.at(-1).data.record.pending.length, 0);
   assert.equal(original.at(-1).data.record.status, "completed");
   assert.ok(states.some((entry: any) => entry.data.record.name === "后继监听"));
-  assert.ok(events.some((event) => event.type === "message_end" && event.message?.role === "assistant" && JSON.stringify(event.message.content).includes("监听结果已解释")));
+  assert.ok(events.some((event) => event.type === "message_end" && event.message?.role === "assistant" && JSON.stringify(event.message.content).includes("已按原会话约定完成本地 fixture 操作")));
   child.stdin.end(); assert.equal(await exit, 0);
 });

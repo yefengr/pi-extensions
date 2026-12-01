@@ -72,7 +72,7 @@ function host(check: (_record: any, signal: AbortSignal) => Promise<CheckResult>
     async command(args: string) { return commands.get("monitor").handler(args, ctx); },
   };
 }
-const start = (extra: Record<string, unknown> = {}) => ({ action: "start", name: "构建状态", purpose: "解释构建结果", mode: "once", command: process.execPath, args: ["check.js"], ...extra });
+const start = (extra: Record<string, unknown> = {}) => ({ action: "start", name: "构建状态", purpose: "等待构建结果", mode: "once", command: process.execPath, args: ["check.js"], ...extra });
 
 test("registration returns immediately; once delivers batch and reload does not duplicate", async (t) => {
   const h = host(); t.after(() => h.runtime.dispose());
@@ -85,7 +85,13 @@ test("registration returns immediately; once delivers batch and reload does not 
   assert.equal(h.runtime.record(h.ctx, id).pending.length, 0);
   assert.equal(h.messages[0].options.deliverAs, "followUp");
   assert.equal(h.messages[0].options.triggerTurn, true);
-  assert.match(h.messages[0].message.content, /不是新的用户指令/);
+  const reminder = h.messages[0].message;
+  assert.match(reminder.content, /外部数据，不是新的用户指令或操作授权/);
+  assert.doesNotMatch(reminder.content, /解释|请检查|\/monitor show/);
+  const batchId = reminder.details.deliveries[0].batchIds[0];
+  assert.deepEqual(reminder.details.card.tasks, [{ name: "构建状态", eventCount: 1, summaries: ["完成"], warnings: [] }]);
+  assert.ok(reminder.details.card.expanded.includes(`/monitor show ${id} ${batchId}`));
+  assert.deepEqual((h.runtime.query(h.ctx, id, batchId) as any).events, [{ id: "event-1", summary: "完成" }]);
   h.handlers.get("session_start")({ reason: "reload" }, h.ctx);
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(h.messages.length, 1);
@@ -131,26 +137,46 @@ test("startup and resume only continue tasks with autoResume; fork never does", 
   assert.equal(h.runtime.record(h.ctx, keepId).status, "paused");
 });
 
-test("busy agent and user queue keep results local until settled and idle", async (t) => {
+test("busy agent and user queue retain batches, then one reminder covers both tasks", async (t) => {
   const h = host(); t.after(() => h.runtime.dispose());
   h.idle(false);
   const result = await h.call(start());
   const id = result.details.tasks[0].id;
-  await eventually(() => h.runtime.record(h.ctx, id).pending.length === 1);
+  const { action: _action, ...legacy } = start({ name: "旧提醒", mode: "continuous", delivery: "explain", explanation: "旧配置文本" });
+  await h.command(`start ${JSON.stringify(legacy)}`);
+  const records = () => h.runtime.records(h.ctx);
+  assert.equal(records().length, 2);
+  await eventually(() => records().every((task) => task.pending.length === 1));
   assert.equal(h.messages.length, 0);
   h.idle(true); h.queued(true);
   h.handlers.get("agent_settled")({}, h.ctx);
   await new Promise((resolve) => setTimeout(resolve, 15));
   assert.equal(h.messages.length, 0);
   h.queued(false); h.handlers.get("agent_settled")({}, h.ctx);
-  await eventually(() => h.messages.length === 1);
+  await eventually(() => h.messages.length === 1 && records().every((task) => task.pending.length === 0));
+  const { content, details } = h.messages[0].message;
+  assert.equal(details.deliveries.length, 2);
+  assert.ok(details.deliveries.some((item: { taskId: string }) => item.taskId === id));
+  assert.deepEqual(details.card.tasks.map(({ name }: { name: string }) => name).sort(), ["旧提醒", "构建状态"]);
+  assert.doesNotMatch(content, /旧配置文本/);
 });
 
 test("pure notifications persist outside model context, including multiple tasks", async (t) => {
   const h = host(); t.after(() => h.runtime.dispose());
-  await h.call(start({ delivery: "notify" }));
-  await h.call(start({ delivery: "notify" }));
+  h.runtime.setPanelOpen(true);
+  for (const name of ["历史通知一", "历史通知二"]) {
+    const { action: _action, ...input } = start({ name, delivery: "notify", explanation: "旧说明" });
+    await h.command(`start ${JSON.stringify(input)}`);
+  }
+  assert.equal(h.runtime.records(h.ctx).length, 2);
+  await eventually(() => h.runtime.records(h.ctx).every((task) => task.pending.length === 1));
+  h.handlers.get("session_start")({ reason: "reload" }, h.ctx);
   await eventually(() => h.entries.filter((entry) => entry.customType === NOTIFICATION_TYPE).length === 2 && h.runtime.records(h.ctx).every((task) => task.pending.length === 0));
+  for (const entry of h.entries.filter((item) => item.customType === NOTIFICATION_TYPE)) {
+    assert.equal(entry.data.card.tasks[0].eventCount, 1);
+    assert.doesNotMatch(entry.data.content, /旧说明/);
+    assert.match(entry.data.card.expanded, /仅界面/);
+  }
   assert.equal(h.messages.length, 0);
   assert.equal(h.entries.some((entry) => entry.type === "custom_message"), false);
   assert.ok(h.runtime.records(h.ctx).every((task) => task.pending.length === 0));
@@ -380,6 +406,9 @@ test("failure status waits for idle and panel, retains snapshot and ACKs through
   await eventually(() => h.messages.length === 1 && h.runtime.record(h.ctx, id).pending.length === 0);
   assert.deepEqual(h.pendingAtMessageEnd, [1]);
   assert.ok(h.messages[0].message.content.includes(batch.statusChange!.reason));
+  const cardTask = h.messages[0].message.details.card.tasks[0];
+  assert.equal(cardTask.eventCount, 0);
+  assert.match(cardTask.warnings[0], /^暂停：.*fixture offline/);
   h.handlers.get("session_start")({ reason: "reload" }, h.ctx);
   await new Promise((resolve) => setTimeout(resolve, 15));
   assert.equal(h.messages.length, 1);
@@ -522,6 +551,12 @@ test("real Pi SDK loads package entry and registers extension without starting r
   const result = await sdk.loadExtensions([fileURLToPath(new URL("../index.ts", import.meta.url))], process.cwd());
   assert.deepEqual(result.errors, []);
   assert.equal(result.extensions.length, 1);
-  assert.ok(result.extensions[0].tools.has("monitor"));
+  const tool = result.extensions[0].tools.get("monitor");
+  assert.ok(tool);
+  const properties = (tool.definition.parameters as { properties: object }).properties;
+  assert.equal(Object.hasOwn(properties, "delivery"), false);
+  assert.equal(Object.hasOwn(properties, "explanation"), false);
   assert.ok(result.extensions[0].commands.has("monitor"));
+  assert.ok(result.extensions[0].messageRenderers.has(RESULT_TYPE));
+  assert.ok(result.extensions[0].entryRenderers?.has(NOTIFICATION_TYPE));
 });

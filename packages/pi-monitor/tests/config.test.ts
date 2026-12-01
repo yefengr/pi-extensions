@@ -10,7 +10,18 @@ test("start defaults, absolute deadline and exact args", () => {
   assert.equal(task.timeoutMs, 10_000);
   assert.equal(task.deadlineAt, 61_000);
   assert.equal(task.ownerSessionId, "owner");
+  assert.equal(task.delivery, "explain");
+  assert.equal(task.explanation, "");
   assert.deepEqual(task.args, ["a b", "$(not-a-shell)"]);
+});
+
+test("legacy delivery and explanation are accepted for v1 compatibility", () => {
+  for (const delivery of ["explain", "notify"] as const) {
+    const task = makeDefinition({ ...valid, delivery, explanation: "历史说明" }, process.cwd(), "owner");
+    assert.equal(task.delivery, delivery);
+    assert.equal(task.explanation, "历史说明");
+  }
+  assert.throws(() => makeDefinition({ ...valid, explanation: 1 }, process.cwd(), "owner"), /explanation/);
 });
 
 test("mode required; timings and unknown fields rejected", () => {
