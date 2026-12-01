@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.4.4
+
+- Shorten the bundled `orchestrate-subagents` skill to the delegation, ownership, evidence, independent review, and recovery decisions required at dispatch time.
+- Move role-specific inputs and rare lifecycle cases to the bundled contract reference. Runtime behavior is unchanged.
+
 ## 0.4.3
 
 - Clarify that implementation agents handle bounded investigation within a frozen contract, while independent contract diagnosis returns evidence for the parent to finalize the implementation contract.
