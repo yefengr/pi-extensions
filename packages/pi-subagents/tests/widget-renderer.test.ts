@@ -1,4 +1,4 @@
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import { AgentTypeRegistry } from "#src/config/agent-types";
 import type { Theme } from "#src/ui/display";
@@ -215,6 +215,46 @@ describe("renderRunningLines", () => {
 });
 
 describe("renderWidgetLines", () => {
+	it("keeps role, model and status when resizing, restoring optional details at full width", () => {
+		const description = "查找认证模块中的文件并核对角色配置🔎";
+		const running = makeAgent({
+			id: "running", phase: "running", completedAt: undefined, description,
+			modelConfig: { modelName: "GPT-5.4", thinkingLevel: "high" },
+			lifetimeUsage: { input: 1000, output: 500, cacheWrite: 0 },
+		});
+		const finished = makeAgent({
+			id: "finished", outcome: "error", description, error: "Request failed",
+			modelConfig: { modelName: "GPT-5.4", thinkingLevel: "off" },
+		});
+		const queued = makeAgent({
+			id: "queued", phase: "queued", description: "queued task",
+			modelConfig: { modelName: "Queued Model", thinkingLevel: "medium" },
+		});
+		const ansiTheme: Theme = {
+			fg: (_color, text) => `\x1b[32m${text}\x1b[39m`,
+			bold: text => `\x1b[1m${text}\x1b[22m`,
+		};
+		const render = (terminalWidth: number) => {
+			const lines = renderWidgetLines({ agents: [running, finished, queued], registry: testRegistry,
+				spinnerFrame: 0, terminalWidth, theme: ansiTheme, shouldShowFinished: () => true });
+			for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(terminalWidth);
+			return lines.map(stripTerminalSequences);
+		};
+
+		const narrow = render(40);
+		expect(narrow[1]).toMatch(/✗ Agent.* · GPT-5\.4 \/ off error$/);
+		expect(narrow[2]).toMatch(/⠋ Agent.* · GPT-5\.4 \/ high$/);
+		expect(narrow[2]).not.toContain(description);
+		expect(narrow[4]).toContain("1 queued");
+		expect(narrow.join("\n")).not.toMatch(/twin|Queued Model|queued task|Request failed/);
+
+		const wide = render(140);
+		expect(wide[1]).toContain(`Agent  ${description} · GPT-5.4 / off · ↻3≤10 · 5 tool uses · 5.0s error: Request failed`);
+		expect(wide[2]).toContain(`Agent  ${description} · GPT-5.4 / high · ↻3≤10 · 5 tool uses · 1.5k token`);
+		expect(wide.join("\n")).not.toContain("(twin)");
+		expect(render(4)).toHaveLength(5);
+	});
+
 	it.each([24, 40, 100])("keeps observed progress labels within %s terminal columns", (terminalWidth) => {
 		const agent = makeAgent({ phase: "running", completedAt: undefined,
 			progress: { activity: "Running tools: read, bash", invocationTurnCount: 3, maxTurns: 10,

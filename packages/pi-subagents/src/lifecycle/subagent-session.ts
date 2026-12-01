@@ -23,7 +23,12 @@ import { extractText } from "#src/session/context";
 import { getAgentConversation } from "#src/session/conversation";
 import { appendCloseCheckpoint, type CheckpointManager, type TerminalReceipt } from "#src/session/recovery-checkpoint";
 import type { SessionLease } from "#src/session/session-lease";
-import type { SessionMessage } from "#src/types";
+import type { SessionMessage, ThinkingLevel } from "#src/types";
+
+export interface SessionModelConfig {
+  readonly modelName: string;
+  readonly thinkingLevel: ThinkingLevel;
+}
 
 export type TurnLoopOutcome = "completed" | "turn_limit" | "timeout" | "cancelled";
 
@@ -197,6 +202,17 @@ export class SubagentSession {
   /** Return the session context window utilization (0-100), or null when unavailable. */
   getContextPercent(): number | null {
     return getSessionContextPercent(this._session);
+  }
+
+  /** Read the actual SDK selection, not the requested invocation defaults. */
+  getModelConfig(): SessionModelConfig | undefined {
+    if (this.disposed) return undefined;
+    const model = this._session.model;
+    if (!model) return undefined;
+    return {
+      modelName: model.name.trim() ? model.name : model.id,
+      thinkingLevel: this._session.thinkingLevel,
+    };
   }
 
   /** Subscribe to session events. Satisfies `SubscribableSession`. */

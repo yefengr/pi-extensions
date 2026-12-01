@@ -162,13 +162,7 @@ export function getDisplayName(type: SubagentType, registry: AgentConfigLookup):
   return config.displayName ?? config.name;
 }
 
-/** Short label for prompt mode: "twin" for append, nothing for replace (the default). */
-export function getPromptModeLabel(type: SubagentType, registry: AgentConfigLookup): string | undefined {
-  const config = registry.resolveAgentConfig(type);
-  return config.promptMode === "append" ? "twin" : undefined;
-}
-
-/** Mode label is not included — callers add it where they want it. */
+/** Build the invocation tags used by the tool presentation. */
 export function buildInvocationTags(
   invocation: AgentInvocation | undefined,
 ): { modelName?: string; tags: string[] } {

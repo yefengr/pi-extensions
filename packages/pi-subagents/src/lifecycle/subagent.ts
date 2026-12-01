@@ -17,7 +17,7 @@ import {
 } from "#src/lifecycle/invocation-control";
 import type { ParentSnapshot } from "#src/lifecycle/parent-snapshot";
 import { RunListeners } from "#src/lifecycle/run-listeners";
-import type { SubagentSession, TurnLoopResult } from "#src/lifecycle/subagent-session";
+import type { SessionModelConfig, SubagentSession, TurnLoopResult } from "#src/lifecycle/subagent-session";
 import {
 	type SubagentOutcome,
 	type SubagentPhase,
@@ -271,6 +271,11 @@ export class Subagent {
 	/** Return the session context window utilization (0-100), or null if unavailable. */
 	getContextPercent(): number | null {
 		return this.subagentSession?.getContextPercent() ?? null;
+	}
+
+	/** Return the SDK model selection while a child session is available. */
+	getModelConfig(): SessionModelConfig | undefined {
+		return this.subagentSession?.getModelConfig();
 	}
 
 	/**

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { AgentTypeRegistry } from "#src/config/agent-types";
 import type { AgentConfig } from "#src/types";
-import { formatSessionTokens, getDisplayName, getPromptModeLabel } from "#src/ui/display";
+import { formatSessionTokens, getDisplayName } from "#src/ui/display";
 
 const testRegistry = new AgentTypeRegistry(() => new Map());
 
@@ -37,36 +37,6 @@ describe("getDisplayName", () => {
 
   it("uses registry to resolve general-purpose displayName", () => {
     expect(getDisplayName("general-purpose", testRegistry)).toBe("Agent");
-  });
-});
-
-describe("getPromptModeLabel", () => {
-  it("returns 'twin' for append promptMode", () => {
-    const customAgents = new Map<string, AgentConfig>([[
-      "twin-agent",
-      {
-        name: "twin-agent",
-        description: "test",
-        systemPrompt: "",
-        promptMode: "append",
-      },
-    ]]);
-    const registry = new AgentTypeRegistry(() => customAgents);
-    expect(getPromptModeLabel("twin-agent", registry)).toBe("twin");
-  });
-
-  it("returns undefined for replace promptMode", () => {
-    const customAgents = new Map<string, AgentConfig>([[
-      "reader",
-      {
-        name: "reader",
-        description: "test",
-        systemPrompt: "",
-        promptMode: "replace",
-      },
-    ]]);
-    const registry = new AgentTypeRegistry(() => customAgents);
-    expect(getPromptModeLabel("reader", registry)).toBeUndefined();
   });
 });
 

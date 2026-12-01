@@ -605,16 +605,17 @@ describe("resolveSpawnConfig — detailBase and tags", () => {
     expect(result.presentation.agentTags).toEqual([]);
   });
 
-  it("includes twin tag for append-mode agents like general-purpose", () => {
+  it("keeps invocation tags but omits the prompt mode for an append-mode foreground run", () => {
     const result = resolveSpawnConfig(
-      { subagent_type: "general-purpose", prompt: "test", description: "d" },
+      { subagent_type: "general-purpose", prompt: "test", description: "d", thinking: "high", inherit_context: true },
       testRegistry,
       makeModelInfo(),
       defaultSettings,
     );
+    expect(result).not.toHaveProperty("error");
     if ("error" in result) return;
-    // general-purpose has promptMode: "append" → gets "twin" label
-    expect(result.presentation.agentTags).toContain("twin");
+    expect(result.presentation.agentTags).toEqual(["thinking: high", "inherit context"]);
+    expect(result.presentation.detailBase.tags).toEqual(result.presentation.agentTags);
   });
 
   it("sets tags to undefined on detailBase for replace-mode agents with no invocation overrides", () => {

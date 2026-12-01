@@ -190,6 +190,7 @@ export class AgentWidget implements SubagentManagerObserver {
       activeTools: record.activeTools,
       responseText: record.responseText,
       contextPercent: record.getContextPercent(),
+      modelConfig: record.phase === "queued" ? undefined : record.getModelConfig(),
       progress: getSubagentProgress(record),
     };
   }
