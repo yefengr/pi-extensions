@@ -255,6 +255,26 @@ describe("renderWidgetLines", () => {
 		expect(render(4)).toHaveLength(5);
 	});
 
+	it("shortens a long model name before hiding thinking or the terminal outcome", () => {
+		const modelConfig = { modelName: "Claude Opus 5.5 (Thinking)", thinkingLevel: "xhigh" } as const;
+		const finished = makeAgent({ id: "finished", outcome: "timeout", modelConfig });
+		const running = makeAgent({ id: "running", phase: "running", completedAt: undefined, modelConfig });
+		const theme: Theme = { fg: (_color, text) => `\x1b[32m${text}\x1b[39m`, bold: text => text };
+		const render = (terminalWidth: number) => {
+			const lines = renderWidgetLines({ agents: [finished, running], registry: testRegistry,
+				spinnerFrame: 0, terminalWidth, theme, shouldShowFinished: () => true });
+			for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(terminalWidth);
+			return lines.map(stripTerminalSequences);
+		};
+
+		const narrow = render(40);
+		expect(narrow[1]).toMatch(/✗ Agent · Claude.* \/ xhigh Timed out$/);
+		expect(narrow[2]).toMatch(/⠋ Agent · Claude.* \/ xhigh$/);
+		expect(narrow[1]).not.toContain(modelConfig.modelName);
+		expect(render(25)[1]).toMatch(/xhigh Timed out$/);
+		expect(render(140)[1]).toContain(modelConfig.modelName);
+	});
+
 	it.each([24, 40, 100])("keeps observed progress labels within %s terminal columns", (terminalWidth) => {
 		const agent = makeAgent({ phase: "running", completedAt: undefined,
 			progress: { activity: "Running tools: read, bash", invocationTurnCount: 3, maxTurns: 10,

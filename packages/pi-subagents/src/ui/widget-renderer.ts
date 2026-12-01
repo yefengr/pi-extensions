@@ -65,6 +65,25 @@ interface AgentHeader {
 	fullStatus?: string;
 }
 
+function fitEssentialHeader(header: AgentHeader, separator: string, theme: Theme, width: number): string {
+	const { leading, modelConfig, status = "" } = header;
+	if (modelConfig) {
+		const { modelName, thinkingLevel } = modelConfig;
+		const suffix = ` / ${thinkingLevel}`;
+		const nameWidth = width - visibleWidth(leading + separator + suffix + status);
+		if (nameWidth > 0) {
+			const model = `${truncateToWidth(modelName, nameWidth, "…")}${suffix}`;
+			return leading + separator + theme.fg("muted", model) + status;
+		}
+		// 模型名放不下时，仍优先保留思考等级和短终态。
+		const compact = separator + theme.fg("muted", thinkingLevel) + status;
+		const leadingWidth = width - visibleWidth(compact);
+		if (leadingWidth > 0) return truncateToWidth(leading, leadingWidth, "…") + compact;
+	}
+	const leadingWidth = width - visibleWidth(status);
+	return leadingWidth > 0 ? truncateToWidth(leading, leadingWidth, "…") + status : truncateToWidth(leading, width);
+}
+
 function renderAgentHeader(header: AgentHeader, theme: Theme, width?: number): string {
 	const { leading, description, modelConfig, stats, status = "", fullStatus = status } = header;
 	const separator = ` ${theme.fg("dim", "·")} `;
@@ -77,7 +96,8 @@ function renderAgentHeader(header: AgentHeader, theme: Theme, width?: number): s
 	// Reserve columns for identity, actual model and outcome before adding optional detail.
 	const essential = leading + model + status;
 	const spare = width - visibleWidth(essential);
-	if (spare <= 0) return truncateToWidth(essential, width);
+	if (spare < 0) return fitEssentialHeader(header, separator, theme, width);
+	if (spare === 0) return essential;
 	const fittedDescription = description && spare >= MIN_DESCRIPTION_WIDTH ? truncateToWidth(descriptionText, spare) : "";
 	const fittedTail = visibleWidth(fittedDescription + tail) <= spare ? tail : "";
 	const fitted = leading + fittedDescription + model + fittedTail;
