@@ -12,6 +12,7 @@ installTuiSourceLoader();
 const { NotifySettingsOverlay } = await import("../src/tui/settings-overlay.ts");
 const { RecapModelSelectorOverlay } = await import("../src/tui/recap-model-selector.ts");
 const { loadConfig, resolveConfigPath } = await import("../src/settings.ts");
+const { trimTrailingBlank } = await import("../src/ui.ts");
 type PanelTheme = import("../src/ui.ts").PanelTheme;
 type ModelOption = import("../src/tui/model-picker.ts").ModelOption;
 
@@ -125,6 +126,16 @@ function expectWithinWidth(overlay: InstanceType<typeof NotifySettingsOverlay>, 
 }
 
 describe("notify settings overlay", () => {
+  it("trims frozen render output without mutating or sharing it", () => {
+    const lines = Object.freeze(["first", "", "  "]);
+    const trimmed = trimTrailingBlank(lines);
+    assert.deepEqual(trimmed, ["first"]);
+    trimmed.push("local");
+    assert.deepEqual(trimTrailingBlank(lines), ["first"]);
+    assert.deepEqual(lines, ["first", "", "  "]);
+    assert.deepEqual(trimTrailingBlank(Object.freeze(["", " "])), []);
+  });
+
   it("keeps toggle changes in the draft and never writes on open", () => {
     withTempAgentDir(() => {
       const fixture = createSettingsFixture();

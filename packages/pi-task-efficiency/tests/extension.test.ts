@@ -1123,7 +1123,11 @@ test("manifest 与 skill 保持 package discovery 和受控复盘契约", async 
     "@earendil-works/pi-tui": "*",
     typebox: "*",
   });
-  assert.equal(packageJson.devDependencies["@earendil-works/pi-ai"], "1.5.1");
+  const devDependencies = packageJson.devDependencies;
+  const piVersion = devDependencies["@earendil-works/pi-coding-agent"];
+  assert.match(piVersion, /^\d+\.\d+\.\d+$/, "Pi 开发依赖应使用精确的稳定版本");
+  assert.equal(devDependencies["@earendil-works/pi-ai"], piVersion, "pi-ai 与 pi-coding-agent 的开发版本应一致");
+  assert.equal(devDependencies["@earendil-works/pi-tui"], piVersion, "pi-tui 与 pi-coding-agent 的开发版本应一致");
   assert.match(skill, /^name: analyze-task-efficiency$/m);
   assert.match(skill, /\/task-efficiency/);
   assert.match(skill, /不要读取、扫描或请求原始 session 文件/);
