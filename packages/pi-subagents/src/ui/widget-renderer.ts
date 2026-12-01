@@ -5,9 +5,10 @@
  * No timers, no SDK types, no side effects. Consumed by AgentWidget.
  */
 
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { AgentConfigLookup } from "#src/config/agent-types";
 import type { SubagentProgress } from "#src/lifecycle/progress";
+import type { SessionModelConfig } from "#src/lifecycle/subagent-session";
 import type { SubagentOutcome, SubagentPhase } from "#src/lifecycle/subagent-state";
 import type { LifetimeUsage } from "#src/lifecycle/usage";
 import { getLifetimeTotal } from "#src/lifecycle/usage";
@@ -20,7 +21,6 @@ import {
 	formatTurns,
 	getDisplayName,
 	getOutcomeLabel,
-	getPromptModeLabel,
 	type Theme,
 } from "#src/ui/display";
 import { GLYPHS, SPINNER } from "#src/ui/glyphs";
@@ -47,30 +47,82 @@ export interface WidgetAgent {
 	readonly responseText: string;
 	/** Context-window utilisation (0–100), or null when unavailable. */
 	readonly contextPercent: number | null;
+	readonly modelConfig?: SessionModelConfig;
 	readonly progress?: SubagentProgress;
 }
 
 // ── Per-agent rendering ──────────────────────────────────────────────────────
+
+const DESCRIPTION_GAP = "  ";
+const MIN_DESCRIPTION_WIDTH = visibleWidth(`${DESCRIPTION_GAP}x…`);
+
+interface AgentHeader {
+	leading: string;
+	description: string;
+	modelConfig?: SessionModelConfig;
+	stats: string;
+	status?: string;
+	fullStatus?: string;
+}
+
+function fitEssentialHeader(header: AgentHeader, separator: string, theme: Theme, width: number): string {
+	const { leading, modelConfig, status = "" } = header;
+	if (modelConfig) {
+		const { modelName, thinkingLevel } = modelConfig;
+		const suffix = ` / ${thinkingLevel}`;
+		const nameWidth = width - visibleWidth(leading + separator + suffix + status);
+		if (nameWidth > 0) {
+			const model = `${truncateToWidth(modelName, nameWidth, "…")}${suffix}`;
+			return leading + separator + theme.fg("muted", model) + status;
+		}
+		// 模型名放不下时，仍优先保留思考等级和短终态。
+		const compact = separator + theme.fg("muted", thinkingLevel) + status;
+		const leadingWidth = width - visibleWidth(compact);
+		if (leadingWidth > 0) return truncateToWidth(leading, leadingWidth, "…") + compact;
+	}
+	const leadingWidth = width - visibleWidth(status);
+	return leadingWidth > 0 ? truncateToWidth(leading, leadingWidth, "…") + status : truncateToWidth(leading, width);
+}
+
+function renderAgentHeader(header: AgentHeader, theme: Theme, width?: number): string {
+	const { leading, description, modelConfig, stats, status = "", fullStatus = status } = header;
+	const separator = ` ${theme.fg("dim", "·")} `;
+	const model = modelConfig ? separator + theme.fg("muted", `${modelConfig.modelName} / ${modelConfig.thinkingLevel}`) : "";
+	const descriptionText = description ? DESCRIPTION_GAP + description : "";
+	const tail = separator + stats;
+	const full = leading + descriptionText + model + tail + fullStatus;
+	if (width === undefined || visibleWidth(full) <= width) return full;
+
+	// Reserve columns for identity, actual model and outcome before adding optional detail.
+	const essential = leading + model + status;
+	const spare = width - visibleWidth(essential);
+	if (spare < 0) return fitEssentialHeader(header, separator, theme, width);
+	if (spare === 0) return essential;
+	const fittedDescription = description && spare >= MIN_DESCRIPTION_WIDTH ? truncateToWidth(descriptionText, spare) : "";
+	const fittedTail = visibleWidth(fittedDescription + tail) <= spare ? tail : "";
+	const fitted = leading + fittedDescription + model + fittedTail;
+	return fitted + (visibleWidth(fitted + fullStatus) <= width ? fullStatus : status);
+}
 
 /** Render a single finished agent line (no tree connector prefix). */
 export function renderFinishedLine(
 	agent: WidgetAgent,
 	registry: AgentConfigLookup,
 	theme: Theme,
+	width?: number,
 ): string {
 	const name = getDisplayName(agent.type, registry);
-	const modeLabel = getPromptModeLabel(agent.type, registry);
 	const duration = formatMs((agent.completedAt ?? Date.now()) - agent.startedAt);
 
 	let icon: string;
-	let statusText: string;
+	let statusText = "";
+	let fullStatus: string | undefined;
 	if (agent.outcome === "completed") {
 		icon = theme.fg("success", GLYPHS.success);
-		statusText = "";
 	} else if (agent.outcome === "error") {
 		icon = theme.fg("error", GLYPHS.failure);
-		const errMsg = agent.error ? `: ${agent.error.slice(0, 60)}` : "";
-		statusText = theme.fg("error", ` error${errMsg}`);
+		statusText = theme.fg("error", " error");
+		if (agent.error) fullStatus = theme.fg("error", ` error: ${agent.error.slice(0, 60)}`);
 	} else {
 		// Every other terminal outcome renders with failure styling.
 		icon = theme.fg("error", GLYPHS.failure);
@@ -82,8 +134,14 @@ export function renderFinishedLine(
 	if (agent.toolUses > 0) parts.push(`${agent.toolUses} tool use${agent.toolUses === 1 ? "" : "s"}`);
 	parts.push(duration);
 
-	const modeTag = modeLabel ? ` ${theme.fg("dim", `(${modeLabel})`)}` : "";
-	return `${icon} ${theme.fg("dim", name)}${modeTag}  ${theme.fg("dim", agent.description)} ${theme.fg("dim", "·")} ${theme.fg("dim", parts.join(" · "))}${statusText}`;
+	return renderAgentHeader({
+		leading: `${icon} ${theme.fg("dim", name)}`,
+		description: agent.description ? theme.fg("dim", agent.description) : "",
+		modelConfig: agent.modelConfig,
+		stats: theme.fg("dim", parts.join(" · ")),
+		status: statusText,
+		fullStatus,
+	}, theme, width);
 }
 
 /** Render a single running agent as header + activity line pair (no tree connector prefix). */
@@ -92,10 +150,9 @@ export function renderRunningLines(
 	registry: AgentConfigLookup,
 	spinnerFrame: number,
 	theme: Theme,
+	width?: number,
 ): [header: string, activity: string] {
 	const name = getDisplayName(agent.type, registry);
-	const modeLabel = getPromptModeLabel(agent.type, registry);
-	const modeTag = modeLabel ? ` ${theme.fg("dim", `(${modeLabel})`)}` : "";
 	const elapsed = formatMs(Date.now() - agent.startedAt);
 
 	const tokens = getLifetimeTotal(agent.lifetimeUsage);
@@ -113,7 +170,12 @@ export function renderRunningLines(
 	const progressAge = agent.progress?.sinceLastProgressMs;
 	const recentProgress = progressAge === undefined ? "" : ` · 最近进展：${formatMs(progressAge)}前`;
 
-	const header = `${theme.fg("accent", frame)} ${theme.bold(name)}${modeTag}  ${theme.fg("muted", agent.description)} ${theme.fg("dim", "·")} ${theme.fg("dim", statsText)}`;
+	const header = renderAgentHeader({
+		leading: `${theme.fg("accent", frame)} ${theme.bold(name)}`,
+		description: agent.description ? theme.fg("muted", agent.description) : "",
+		modelConfig: agent.modelConfig,
+		stats: theme.fg("dim", statsText),
+	}, theme, width);
 	const activityLine = theme.fg("dim", `  ${GLYPHS.subLine}  ${activityText}${recentProgress}`);
 
 	return [header, activityLine];
@@ -157,24 +219,27 @@ function buildSections(
 	registry: AgentConfigLookup,
 	spinnerFrame: number,
 	theme: Theme,
+	terminalWidth: number,
 	truncate: (line: string) => string,
 ): WidgetSections {
+	const prefix = `${theme.fg("dim", "\u251C\u2500")} `;
+	const rowWidth = Math.max(0, terminalWidth - visibleWidth(prefix));
 	const finishedLines: string[] = [];
 	for (const a of categories.finished) {
-		finishedLines.push(truncate(theme.fg("dim", "\u251C\u2500") + " " + renderFinishedLine(a, registry, theme)));
+		finishedLines.push(truncate(prefix + renderFinishedLine(a, registry, theme, rowWidth)));
 	}
 
 	const runningLines: [string, string][] = [];
 	for (const a of categories.running) {
-		const [header, act] = renderRunningLines(a, registry, spinnerFrame, theme);
+		const [header, act] = renderRunningLines(a, registry, spinnerFrame, theme, rowWidth);
 		runningLines.push([
-			truncate(theme.fg("dim", "\u251C\u2500") + ` ${header}`),
+			truncate(prefix + header),
 			truncate(theme.fg("dim", "\u2502  ") + act),
 		]);
 	}
 
 	const queuedLine = categories.queued.length > 0
-		? truncate(theme.fg("dim", "\u251C\u2500") + ` ${theme.fg("muted", GLYPHS.queued)} ${theme.fg("dim", `${categories.queued.length} queued`)}`)
+		? truncate(prefix + `${theme.fg("muted", GLYPHS.queued)} ${theme.fg("dim", `${categories.queued.length} queued`)}`)
 		: undefined;
 
 	return { finishedLines, runningLines, queuedLine };
@@ -279,6 +344,7 @@ export function renderWidgetLines(params: {
 		registry,
 		spinnerFrame,
 		theme,
+		terminalWidth,
 		truncate,
 	);
 

@@ -17,7 +17,6 @@ import {
   type AgentDetails,
   buildInvocationTags,
   getDisplayName,
-  getPromptModeLabel,
 } from "#src/ui/display";
 
 /** Model info extracted from the parent session context. */
@@ -151,9 +150,7 @@ export function resolveSpawnConfig(
     runInBackground,
   };
 
-  const modeLabel = getPromptModeLabel(subagentType, registry);
-  const { tags: invocationTags } = buildInvocationTags(agentInvocation);
-  const agentTags = modeLabel ? [modeLabel, ...invocationTags] : invocationTags;
+  const { tags: agentTags } = buildInvocationTags(agentInvocation);
 
   const detailBase = {
     displayName,

@@ -7,9 +7,9 @@ For the tools, commands, events, and service API, see the [README](../README.md)
 
 ## Default Agent Types
 
-| Type              | Tools                      | Model                         | Prompt Mode            | Description                                                                                      |
-| ----------------- | -------------------------- | ----------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------ |
-| `general-purpose` | all 7                      | inherit                       | `append` (parent twin) | Inherits parent identity and user rules; tools and project resources describe the child environment |
+| Type              | Tools | Model   | Prompt Mode              | Description                                                                                        |
+| ----------------- | ----- | ------- | ------------------------ | -------------------------------------------------------------------------------------------------- |
+| `general-purpose` | all 7 | inherit | `append` (adds guidance) | Inherits parent identity and user rules; tools and project resources describe the child environment |
 
 The `general-purpose` agent inherits the parent's identity and shared rules plus a sub-agent context bridge. Pi regenerates tool instructions, skills, working-directory information, and applicable project context for the child.
 It is also the fallback target for unknown agent types; a disabled known type still fails instead of bypassing its enablement setting.

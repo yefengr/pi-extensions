@@ -66,18 +66,19 @@ Background agents return an ID immediately and notify you on completion.
 
 ## UI
 
-The extension renders a persistent widget above the editor showing active background agents (foreground runs are rendered inline by the `subagent` tool's progress stream):
+The extension renders a persistent widget above the editor showing running, queued, and recently finished background agents. Foreground runs are rendered inline by the `subagent` tool's progress stream.
 
 ```text
 ● Agents
-├─ ⠹ Agent  Refactor auth module · ↻5≤30 · 5 tool uses · 33.8k token (62%) · 12.3s
-│    ⎿  editing 2 files…
-├─ ⠹ Scout  Find auth files · ↻3 · 3 tool uses · 12.4k token (8%) · 4.1s
+├─ ✓ Agent  Refactor auth module · GPT-5.4 / high · ↻5≤30 · 5 tool uses · 12.3s
+├─ ⠹ Scout  Find auth files · GPT-5.4 / off · ↻3 · 3 tool uses · 12.4k token (8%) · 4.1s
 │    ⎿  searching…
-├─ ⠹ Agent  Long-running task · ↻42 · 38 tool uses · 91.0k token (84% · ⇊2) · 2m17s
+├─ ⠹ Agent  Long-running task · GPT-5.4 / high · ↻42 · 38 tool uses · 91.0k token (84% · ⇊2) · 137.0s
 │    ⎿  reading…
 └─ 2 queued
 ```
+
+Running and recently finished rows show the child session's actual model and thinking level, even when inherited from the parent or set to `off`. The field is omitted when the child session or its model is unavailable. On narrow terminals the widget shortens descriptions and drops secondary details before truncating the model field.
 
 The token field is annotated with two optional signals inside parens:
 
@@ -172,7 +173,7 @@ The message interrupts after the current tool execution.
 
 ### `/subagents:agents`
 
-List all built-in and custom agent types, including disabled types. Select an agent to inspect its definition and choose whether to enable or disable it in the current project or globally. The reset action removes the selected layer's override: project settings then follow global settings, while global settings return to the default enabled state. Project settings take precedence over global settings. Global agent overrides are stored in the untracked `~/.pi/agent/subagents.local.json`; shared runtime settings remain in `~/.pi/agent/subagents.json`.
+List all built-in and custom agent types, including disabled types. Select an agent to see its model and thinking defaults, prompt mode (`append` adds subagent guidance; `replace` uses the role's instructions directly), and whether the role inherits the parent's conversation text and summaries. From the same details view, choose whether to enable or disable the agent in the current project or globally. The reset action removes the selected layer's override: project settings then follow global settings, while global settings return to the default enabled state. Project settings take precedence over global settings. Global agent overrides are stored in the untracked `~/.pi/agent/subagents.local.json`; shared runtime settings remain in `~/.pi/agent/subagents.json`.
 
 ### `/subagents:settings`
 

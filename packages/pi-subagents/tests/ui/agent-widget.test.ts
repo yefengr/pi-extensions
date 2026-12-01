@@ -2,10 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentTypeRegistry } from "#src/config/agent-types";
 import type { Subagent } from "#src/lifecycle/subagent";
 import type { SubagentManager } from "#src/lifecycle/subagent-manager";
+import { SubagentSession } from "#src/lifecycle/subagent-session";
 import type { SubagentOutcome, SubagentPhase } from "#src/lifecycle/subagent-state";
-import type { CompactionInfo } from "#src/types";
+import type { CompactionInfo, ThinkingLevel } from "#src/types";
 import { AgentWidget, assembleWidgetState, type UICtx } from "#src/ui/agent-widget";
-import { createTestSubagent } from "#test/helpers/make-subagent";
+import { makeModel } from "#test/helpers/make-model";
+import { createTestSubagent, makeStubExecution } from "#test/helpers/make-subagent";
+import { createMockSession, toAgentSession } from "#test/helpers/mock-session";
+import { STUB_SNAPSHOT } from "#test/helpers/stub-ctx";
+import { createChildLifecycleMock } from "#test/helpers/subagent-session-io";
 
 // Minimal agent fixture — only the three fields AgentSummary requires.
 function makeAgent(overrides: { id?: string; phase?: SubagentPhase; outcome?: SubagentOutcome; completedAt?: number } = {}) {
@@ -331,7 +336,7 @@ describe("AgentWidget — self-drives from lifecycle notifications", () => {
 	});
 });
 
-describe("AgentWidget — background-only filtering", () => {
+describe("AgentWidget — background rendering", () => {
 	function setup(records: Subagent[]) {
 		const manager = { listAgents: () => records } as unknown as SubagentManager;
 		const registry = new AgentTypeRegistry(() => new Map());
@@ -354,6 +359,49 @@ describe("AgentWidget — background-only filtering", () => {
 		};
 		return { widget, lastContent, renderLines };
 	}
+
+	it("renders the live inherited SDK model and thinking level through completion", async () => {
+		const inheritedModel = makeModel({ id: "gpt-5.4", name: "GPT-5.4" });
+		const record = createTestSubagent({
+			phase: "running",
+			sessionCreated: false,
+			execution: makeStubExecution({ snapshot: { ...STUB_SNAPSHOT, model: inheritedModel, thinkingLevel: "high" } }),
+		});
+		const { widget, renderLines } = setup([record]);
+		widget.update();
+		expect(renderLines()[1]).not.toContain("GPT-5.4");
+
+		let thinking: ThinkingLevel = "high";
+		const sdk = {
+			...createMockSession(),
+			get model() { return inheritedModel; },
+			get thinkingLevel() { return thinking; },
+		};
+		record.subagentSession = new SubagentSession(toAgentSession(sdk), {
+			outputFile: undefined, sessionId: "child-id", sessionDir: "child-dir",
+			agentName: "general-purpose", parentContext: undefined, lifecycle: createChildLifecycleMock(),
+		});
+		expect(renderLines()[1]).toContain("Agent  Test task · GPT-5.4 / high · ↻");
+		thinking = "off";
+		expect(renderLines()[1]).toContain("GPT-5.4 / off");
+		record.markCompleted("done");
+		widget.onSubagentCompleted(record);
+		expect(renderLines()[1]).toContain("✓ Agent  Test task · GPT-5.4 / off · ↻");
+		await record.releaseSession();
+		expect(renderLines()[1]).not.toContain("GPT-5.4");
+		widget.dispose();
+	});
+
+	it("does not guess a model from the invocation before a child session exists", () => {
+		const record = createTestSubagent({
+			phase: "running", sessionCreated: false, invocation: { modelName: "Requested Model", thinking: "medium" },
+		});
+		const { widget, renderLines } = setup([record]);
+		widget.update();
+		expect(renderLines()[1]).toContain("Agent  Test task · ↻");
+		expect(renderLines()[1]).not.toContain("Requested Model");
+		widget.dispose();
+	});
 
 	it("does not register the widget when only foreground agents exist", () => {
 		const { widget, lastContent } = setup([

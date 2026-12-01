@@ -1,6 +1,8 @@
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SubagentSession, type SubagentSessionMeta } from "#src/lifecycle/subagent-session";
+import type { ThinkingLevel } from "#src/types";
+import { makeModel } from "#test/helpers/make-model";
 import { createChildLifecycleMock } from "#test/helpers/subagent-session-io";
 
 // ── Session mock factory ───────────────────────────────────────────────────────
@@ -356,6 +358,27 @@ describe("SubagentSession — delegate methods", () => {
     session.getSessionStats = vi.fn(() => { throw new Error("no stats"); });
     const { sub } = makeSubagentSession(session);
     expect(sub.getContextPercent()).toBeNull();
+  });
+
+  it("reads the SDK's current model and thinking getters, falling back to the ID for an empty name", async () => {
+    const { session } = createSession("X");
+    let model: AgentSession["model"];
+    let thinking: ThinkingLevel = "off";
+    const sdk = {
+      ...session,
+      get model() { return model; },
+      get thinkingLevel() { return thinking; },
+    };
+    const { sub } = makeSubagentSession(sdk);
+    expect(sub.getModelConfig()).toBeUndefined();
+    model = makeModel({ id: "gpt-5.4", name: "GPT-5.4" });
+    thinking = "high";
+    expect(sub.getModelConfig()).toEqual({ modelName: "GPT-5.4", thinkingLevel: "high" });
+    model = makeModel({ id: "other-model", name: "" });
+    thinking = "off";
+    expect(sub.getModelConfig()).toEqual({ modelName: "other-model", thinkingLevel: "off" });
+    await sub.dispose();
+    expect(sub.getModelConfig()).toBeUndefined();
   });
 
   it("subscribe delegates to the underlying session", () => {
