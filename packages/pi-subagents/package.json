@@ -80,7 +80,7 @@
     "@earendil-works/pi-coding-agent": "1.7.0",
     "@earendil-works/pi-tui": "1.7.0",
     "@types/node": "22.20.7",
-    "rollup": "4.68.9",
+    "rollup": "4.69.2",
     "rollup-plugin-dts": "6.5.1",
     "typebox": "1.4.7",
     "typescript": "6.0.3",
