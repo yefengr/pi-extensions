@@ -75,14 +75,14 @@
     "typebox": "*"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.9",
-    "@earendil-works/pi-ai": "1.7.0",
-    "@earendil-works/pi-coding-agent": "1.7.0",
-    "@earendil-works/pi-tui": "1.7.0",
+    "@biomejs/biome": "2.6.10",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-tui": "1.8.0",
     "@types/node": "22.20.7",
-    "rollup": "4.68.9",
+    "rollup": "4.70.0",
     "rollup-plugin-dts": "6.5.1",
-    "typebox": "1.4.7",
+    "typebox": "1.4.8",
     "typescript": "6.0.3",
     "vitest": "5.1.2"
   },
