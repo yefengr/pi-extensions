@@ -24,7 +24,7 @@ import { createWorktreeProgress, type WorktreeProgress } from "./worktree-progre
 import { formatRemoveProgress, removeInteractively } from "./worktree-remove-command.ts";
 import { SessionMigrationError, migratePersistentSession } from "./session.ts";
 import { createSessionHandoff, formatMigrationCommand, parseContinueTask } from "./session-handoff.ts";
-import { registerWorktreeSwitch } from "./worktree-switch.ts";
+import { registerWorktreeReturn, registerWorktreeSwitch } from "./worktree-switch.ts";
 
 const EXTENSION_NAME = "worktree:message";
 const CREATE_COMMAND = "worktree:create";
@@ -91,6 +91,7 @@ export default function (pi: ExtensionAPI) {
   const handoff = createSessionHandoff(pi);
   const progress = createWorktreeProgress(pi);
   registerWorktreeSwitch(pi, runner, withMutationLock, (error) => reportCommandError(pi, error), progress);
+  registerWorktreeReturn(pi, runner, withMutationLock, (error) => reportCommandError(pi, error), progress);
 
   pi.registerCommand(CREATE_COMMAND, {
     description: "创建并初始化由 Pi 管理的工作树，随后迁移持久会话",
@@ -174,7 +175,7 @@ export default function (pi: ExtensionAPI) {
         if (!repoPath) return;
         if (!parsed) {
           await removeInteractively(ctx, repoPath, {
-            runner, progress, withMutationLock,
+            runner, events: pi.events, progress, withMutationLock,
             report: (text) => reportCommand(pi, text),
             reportError: (error) => reportCommandError(pi, error),
           });
@@ -190,7 +191,7 @@ export default function (pi: ExtensionAPI) {
         const result = await withMutationLock(() => progress.run(
           ctx, formatRemoveProgress("inspect", path.basename(input.worktreePath)),
           async (operation) => removeWorktree(input, {
-            runner, onProgress: (phase) => operation.update(formatRemoveProgress(phase, path.basename(input.worktreePath))),
+            runner, events: pi.events, onProgress: (phase) => operation.update(formatRemoveProgress(phase, path.basename(input.worktreePath))),
           }),
         ));
         reportCommand(pi, formatRemoveResult(result));
@@ -262,7 +263,7 @@ export default function (pi: ExtensionAPI) {
             keepBranch: params.keepBranch,
           },
           {
-            runner: signalRunner(runner, signal),
+            runner: signalRunner(runner, signal), events: pi.events,
             onProgress: (phase) => operation.update(formatRemoveProgress(phase, target)),
           },
         ),
@@ -353,6 +354,7 @@ async function migrateCreatedWorktree(
       `分支：${result.branch ?? "detached HEAD"}`,
       `初始化：${result.setupHook.status}`,
     ].join("\n"),
+    false, { events: pi.events, created: true },
   );
   if (migration.status === "unavailable") {
     reportCommand(
@@ -377,7 +379,7 @@ async function migrateRegisteredWorktree(
       `仓库：${target.repoPath}`,
       `分支：${target.record.branch ?? "detached HEAD"}`,
     ].join("\n"),
-    continueTask,
+    continueTask, { events: pi.events, created: continueTask },
   );
   if (migration.status === "unavailable") {
     reportCommand(

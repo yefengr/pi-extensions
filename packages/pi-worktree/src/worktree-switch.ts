@@ -3,7 +3,7 @@ import { realpath } from "node:fs/promises";
 import { samePath } from "./worktree-paths.ts";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { listWorktrees, resolveMigrationTarget, type CommandRunner } from "./core.ts";
-import { discoverWorkspaceSessions, restoreWorkspaceSession, workspaceSessionLabels, WorkspaceRestoreError } from "./workspace-sessions.ts";
+import { discoverWorkspaceSessions, parentWorkspaceSession, restoreWorkspaceSession, workspaceSessionLabels, WorkspaceRestoreError } from "./workspace-sessions.ts";
 import { createWorktreeProgress, type WorktreeProgress } from "./worktree-progress.ts";
 
 export interface WorkspaceChoice {
@@ -89,6 +89,35 @@ export function registerWorktreeSwitch(
       } catch (error) {
         // 替换后旧运行时失效；验证错误由 withSession 中的新上下文显示。
         if (!(error instanceof WorkspaceRestoreError && error.replaced)) reportError(error);
+      }
+    },
+  });
+}
+
+export function registerWorktreeReturn(
+  pi: ExtensionAPI, runner: CommandRunner,
+  withMutationLock: <T>(operation: () => Promise<T>) => Promise<T>,
+  reportError: (error: unknown) => void, progress: WorktreeProgress,
+): void {
+  pi.registerCommand("worktree:return", {
+    description: "返回迁移前的来源会话和原工作目录，不合并对话或触发新一轮",
+    handler: async (args, ctx) => {
+      try {
+        if (args.trim()) throw new Error("/worktree:return 不接受参数");
+        if (!ctx.isIdle()) throw new Error("代理正在运行，请在本轮结束后返回");
+        await withMutationLock(() => progress.run(ctx, "正在返回来源会话…", async () => {
+          const session = await parentWorkspaceSession(ctx);
+          const top = await runner.run("git", ["-C", session.cwd, "rev-parse", "--show-toplevel"]);
+          if (top.code !== 0) throw new Error("无法确认来源会话所在的 Git 工作空间");
+          // 仅按根目录核验归属；实际切换仍使用会话头里的项目子目录。
+          await resolveMigrationTarget(ctx.cwd, top.stdout.trim(), { runner, allowMainWorktree: true });
+          await ctx.waitForIdle();
+          await restoreWorkspaceSession(ctx, session, session.cwd);
+        }));
+      } catch (error) {
+        if (error instanceof WorkspaceRestoreError && error.replaced) return;
+        reportError(error);
+        if (ctx.mode !== "tui") throw new Error("来源会话恢复失败");
       }
     },
   });

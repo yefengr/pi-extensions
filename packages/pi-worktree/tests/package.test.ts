@@ -73,7 +73,7 @@ test("真实 tarball 在新路径可加载并实际执行打包创建器，保�
     const extension = loaded.extensions[0];
     assert.ok(extension);
     assert.deepEqual([...extension.commands.keys()].sort(), [
-      "worktree:create", "worktree:list", "worktree:migrate", "worktree:remove", "worktree:switch",
+      "worktree:create", "worktree:list", "worktree:migrate", "worktree:remove", "worktree:return", "worktree:switch",
     ]);
     assert.deepEqual([...extension.tools.keys()].sort(), ["worktree_create", "worktree_list", "worktree_remove"]);
     assert.equal(extension.shortcuts.has("ctrl+alt+w"), false);

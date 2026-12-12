@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Add `/worktree:return` to reopen the exact parent session in its original directory, including a project subdirectory, without sending another prompt. If the source is missing, leave the current session open.
+- Let an embedding host coordinate migration and removal. Once the host claims an operation, a cancellation or failure never falls back to a second, unguarded attempt. Standalone Pi TUI and RPC keep their native behavior.
+- Resolve the removal target before requesting host approval and recheck it before deleting a worktree. Saved session history is retained.
+
 ## 0.3.0
 
 - Make `/worktree:switch` restore an existing workspace session with its original identity and conversation instead of copying the current session. Offer a session selector when several histories exist and an explicit `sessionId` for scripted calls.

@@ -136,10 +136,8 @@ async function main() {
   assert.ok(footerAfterAuto.includes(await footerCwd(targetCwd)), `默认状态栏未显示目标目录：${footerAfterAuto}`);
   assert.ok(footerAfterAuto.includes(targetBranch));
 
-  // JSON 用于 RPC 自动验证；手动入口通过无参命令打开选择列表。
-  await rpc.request("prompt", { message: `/worktree:switch ${JSON.stringify({
-    repoPath: sourceCwd, worktreePath: sourceCwd,
-  })}` });
+  // 返回只使用原生来源关系，不依赖选择列表、路径或手写 ID。
+  await rpc.request("prompt", { message: "/worktree:return" });
   const back = await rpc.request("get_state");
   assert.equal(back.data.sessionFile, sourceSession, "返回必须恢复原会话文件，而非 fork");
   assert.equal(back.data.sessionId, "33333333-3333-7333-8333-333333333333");

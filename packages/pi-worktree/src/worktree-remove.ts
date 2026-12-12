@@ -4,6 +4,7 @@ import { readLastCommitAt, readOwnershipMarker } from "./worktree-ownership.ts";
 import { WorktreeError } from "./worktree-types.ts";
 import type { CommandResult, CommandRunner, RemoveWorktreeInput, RemoveWorktreeResult, WorktreeRecord } from "./worktree-types.ts";
 import { isStrictlyWithin } from "./worktree-utils.ts";
+import { protectedRemoval, type WorkspaceEvents } from "./workspace-host.ts";
 import {
   type DomainOptions, findRegisteredWorktree, isPathWithinOrEqual, normalizeRequiredString,
   readWorktreeRecords, resolveRepository, resolveWorktreeRoot, runChecked, samePath,
@@ -12,6 +13,7 @@ import {
 export type RemoveWorktreePhase = "inspect" | "remove" | "verify" | "branch-remove";
 
 type RemoveWorktreeOptions = Pick<DomainOptions, "runner" | "env"> & {
+  events?: WorkspaceEvents;
   onProgress?: (phase: RemoveWorktreePhase) => void;
 };
 
@@ -26,6 +28,19 @@ export interface RemoveWorktreeInspection extends Pick<
   head?: string;
 }
 
+async function removalPath(value: string): Promise<string> {
+  const requestedPath = normalizeRequiredString(value, "worktreePath");
+  if (!path.isAbsolute(requestedPath)) {
+    throw new WorktreeError("worktreePath 必须是绝对路径", "remove");
+  }
+
+  try {
+    return await realpath(requestedPath);
+  } catch {
+    throw new WorktreeError(`工作树路径不存在：${requestedPath}`, "remove", requestedPath);
+  }
+}
+
 export async function inspectRemoveWorktree(
   input: Omit<RemoveWorktreeInput, "confirmed">,
   options: RemoveWorktreeOptions,
@@ -33,17 +48,7 @@ export async function inspectRemoveWorktree(
   reportProgress(options, "inspect");
   const repository = await resolveRepository(input.repoPath, options.runner);
   const worktreeRoot = await resolveWorktreeRoot(options.env, false, "remove");
-  const requestedPath = normalizeRequiredString(input.worktreePath, "worktreePath");
-  if (!path.isAbsolute(requestedPath)) {
-    throw new WorktreeError("worktreePath 必须是绝对路径", "remove");
-  }
-
-  let targetPath: string;
-  try {
-    targetPath = await realpath(requestedPath);
-  } catch {
-    throw new WorktreeError(`工作树路径不存在：${requestedPath}`, "remove", requestedPath);
-  }
+  const targetPath = await removalPath(input.worktreePath);
   if (!isStrictlyWithin(worktreeRoot, targetPath)) {
     throw new WorktreeError("只能移除 Pi worktrees 根目录内的工作树", "remove", targetPath);
   }
@@ -104,13 +109,21 @@ export async function removeWorktree(
     throw new WorktreeError("移除工作树必须显式确认 confirmed=true", "remove");
   }
 
+  // 先固定保护目标。原始路径可能带 @ 或经过符号链接，等待认领期间不能改指另一棵工作树。
+  const worktreePath = await removalPath(input.worktreePath);
+  return protectedRemoval(options.events, worktreePath, () => executeRemoval({ ...input, worktreePath }, options, expected));
+}
+
+async function executeRemoval(
+  input: RemoveWorktreeInput, options: RemoveWorktreeOptions, expected?: RemoveWorktreeInspection,
+): Promise<RemoveWorktreeResult> {
   const inspected = await inspectRemoveWorktree(input, options);
   const { repoPath, worktreePath: targetPath, branch } = inspected;
-  if (expected && (
+  if (!samePath(targetPath, input.worktreePath) || (expected && (
     inspected.repoPath !== expected.repoPath || inspected.worktreePath !== expected.worktreePath ||
     inspected.createdAt !== expected.createdAt || inspected.branch !== expected.branch ||
     inspected.head !== expected.head
-  )) {
+  ))) {
     throw new WorktreeError("目标工作树或分支在确认后发生变化；工作树和分支均未移除，请重新确认", "remove", targetPath);
   }
   reportProgress(options, "remove");
