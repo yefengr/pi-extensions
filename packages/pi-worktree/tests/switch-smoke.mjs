@@ -131,6 +131,17 @@ for (const target of [main, managed]) {
   assert.equal(switches, before + 1);
 }
 assert.deepEqual(messages, []);
+// 即使存在父文件，也不能借返回命令进入另一个仓库。
+const unrelated = path.join(fixture, "unrelated");
+mkdirSync(unrelated);
+git(unrelated, "init", "-q", "-b", "main");
+const otherParent = path.join(fixture, "unrelated.jsonl");
+writeFileSync(otherParent, JSON.stringify({ type: "session", id: "other", cwd: unrelated }));
+ctx.sessionManager.getHeader = () => ({ parentSession: otherParent });
+const beforeReturn = switches;
+await assert.rejects(extension.commands.get("worktree:return").handler("", ctx), /来源会话恢复失败/);
+assert.equal(switches, beforeReturn);
+assert.match(messages.pop(), /只能返回当前仓库/);
 assert.equal(statuses.size, 0);
 for (const phase of ["正在加载工作树", "正在检查切换目标", "正在切换到", "正在检查迁移目标"]) {
   assert.ok(progress.some((text) => text.includes(phase)), phase);

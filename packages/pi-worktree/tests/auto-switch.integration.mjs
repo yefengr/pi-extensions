@@ -75,7 +75,13 @@ async function main() {
   writeFileSync(path.join(repo, "README.md"), "isolated synthetic fixture\n");
   git(repo, "add", "README.md");
   git(repo, "commit", "-qm", "fixture");
-  const sourceCwd = realpathSync.native(repo);
+  const manual = process.argv[2] === "manual-source";
+  const sourceRoot = manual ? path.join(fixture, "manual") : repo;
+  if (manual) {
+    git(repo, "worktree", "add", "-q", "-b", "manual", sourceRoot, "main");
+    mkdirSync(path.join(sourceRoot, "app"));
+  }
+  const sourceCwd = realpathSync.native(manual ? path.join(sourceRoot, "app") : sourceRoot);
   const targetCwd = path.join(realpathSync.native(fixture), "worktrees", targetName);
   writeFileSync(sourceSession, `${JSON.stringify({
     type: "session", version: 3, id: "33333333-3333-7333-8333-333333333333",
@@ -144,18 +150,20 @@ async function main() {
   const backHeader = jsonLines(back.data.sessionFile)[0];
   assert.equal(realpathSync.native(backHeader.cwd), sourceCwd);
   assert.equal(backHeader.parentSession, undefined);
-  const footerAfterBack = await renderFooter(back.data.sessionFile, "main");
+  const footerAfterBack = await renderFooter(back.data.sessionFile, git(sourceCwd, "branch", "--show-current").trim());
   assert.ok(footerAfterBack.includes(await footerCwd(sourceCwd)));
   assert.equal(requests.length, 3, "手动切换不应触发模型");
-  await rpc.request("prompt", { message: `/worktree:switch ${JSON.stringify({
-    repoPath: sourceCwd, worktreePath: sourceCwd,
-  })}` });
-  const unchanged = await rpc.request("get_state");
-  assert.equal(unchanged.data.sessionFile, back.data.sessionFile, "选择当前工作区应保持原会话");
+  if (!manual) {
+    await rpc.request("prompt", { message: `/worktree:switch ${JSON.stringify({
+      repoPath: sourceCwd, worktreePath: sourceCwd,
+    })}` });
+    const unchanged = await rpc.request("get_state");
+    assert.equal(unchanged.data.sessionFile, back.data.sessionFile, "选择当前工作区应保持原会话");
+  }
   console.log(JSON.stringify({
     result: "passed", modelRequests: requests.length, automaticContinuation: true,
     builtInToolCwd: "target worktree", footerAfterAuto, footerAfterBack,
-    sameWorkspace: "no-op", manualSwitchModelRequests: 0,
+    source: manual ? "manual worktree subdirectory" : "main", manualSwitchModelRequests: 0,
   }, null, 2));
 }
 

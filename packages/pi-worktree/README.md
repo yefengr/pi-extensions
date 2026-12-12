@@ -41,7 +41,7 @@ Commands without arguments use native Pi dialogs in TUI mode. For scripted/RPC u
 /worktree:remove {"worktreePath":"/absolute/path/to/worktree","confirmed":true,"keepBranch":true}
 ```
 
-The paths above are placeholders: use the actual path returned by creation or listing. Use `/worktree:return` to follow the native `parentSession` back to the source, including a project subdirectory. If that file or directory is unavailable, the current session stays open. The two conversations are never merged. Use `/worktree:switch` to choose another session. `/worktree:migrate` accepts managed linked worktrees only.
+The paths above are placeholders: use the actual path returned by creation or listing. Use `/worktree:return` to follow the native `parentSession` back to the source, including a project subdirectory. Standalone Pi can also return to a manually created worktree still registered in the same repository. This does not make it a managed switch, migration, or removal target. Embedding hosts retain their own authorization checks. If the source file or directory is unavailable, the current session stays open. The two conversations are never merged. Use `/worktree:switch` to choose another session. `/worktree:migrate` accepts managed linked worktrees only.
 
 ### Resume workspace sessions
 
