@@ -1,9 +1,9 @@
 import path from "node:path";
 import { realpath } from "node:fs/promises";
-import { samePath } from "./worktree-paths.ts";
+import { findRegisteredWorktree, isPathWithinOrEqual, resolveRepository, samePath } from "./worktree-repository.ts";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { listWorktrees, resolveMigrationTarget, type CommandRunner } from "./core.ts";
-import { discoverWorkspaceSessions, restoreWorkspaceSession, workspaceSessionLabels, WorkspaceRestoreError } from "./workspace-sessions.ts";
+import { discoverWorkspaceSessions, parentWorkspaceSession, restoreWorkspaceSession, workspaceSessionLabels, WorkspaceRestoreError } from "./workspace-sessions.ts";
 import { createWorktreeProgress, type WorktreeProgress } from "./worktree-progress.ts";
 
 export interface WorkspaceChoice {
@@ -89,6 +89,46 @@ export function registerWorktreeSwitch(
       } catch (error) {
         // 替换后旧运行时失效；验证错误由 withSession 中的新上下文显示。
         if (!(error instanceof WorkspaceRestoreError && error.replaced)) reportError(error);
+      }
+    },
+  });
+}
+
+/** 返回只恢复明确的原件。来源可能是手建的工作树，不因此获得迁入或移除资格。 */
+async function verifyReturnSource(currentCwd: string, sourceCwd: string, runner: CommandRunner): Promise<void> {
+  const current = await resolveRepository(currentCwd, runner);
+  const source = await resolveRepository(sourceCwd, runner);
+  if (!samePath(current.sourceRoot, source.sourceRoot)) throw new Error("只能返回当前仓库的来源会话");
+  const top = await runner.run("git", ["-C", sourceCwd, "rev-parse", "--show-toplevel"]);
+  if (top.code !== 0) throw new Error("无法确认来源会话所在的 Git 工作空间");
+  const root = await realpath(top.stdout.replace(/\r?\n$/, ""));
+  const record = await findRegisteredWorktree(current.records, root);
+  if (!record || record.bare || record.prunable || !isPathWithinOrEqual(root, sourceCwd)) {
+    throw new Error("来源工作空间已不可用或不再由当前仓库登记");
+  }
+}
+
+export function registerWorktreeReturn(
+  pi: ExtensionAPI, runner: CommandRunner,
+  withMutationLock: <T>(operation: () => Promise<T>) => Promise<T>,
+  reportError: (error: unknown) => void, progress: WorktreeProgress,
+): void {
+  pi.registerCommand("worktree:return", {
+    description: "返回迁移前的来源会话和原工作目录，不合并对话或触发新一轮",
+    handler: async (args, ctx) => {
+      try {
+        if (args.trim()) throw new Error("/worktree:return 不接受参数");
+        if (!ctx.isIdle()) throw new Error("代理正在运行，请在本轮结束后返回");
+        await withMutationLock(() => progress.run(ctx, "正在返回来源会话…", async () => {
+          const session = await parentWorkspaceSession(ctx);
+          await ctx.waitForIdle();
+          await verifyReturnSource(ctx.cwd, session.cwd, runner);
+          await restoreWorkspaceSession(ctx, session, session.cwd);
+        }));
+      } catch (error) {
+        if (error instanceof WorkspaceRestoreError && error.replaced) return;
+        reportError(error);
+        if (ctx.mode !== "tui") throw new Error("来源会话恢复失败");
       }
     },
   });

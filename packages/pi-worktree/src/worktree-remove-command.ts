@@ -8,9 +8,11 @@ import { formatLocalTime, formatRemoveResult } from "./worktree-format.ts";
 import type { WorktreeProgress } from "./worktree-progress.ts";
 import type { RemoveWorktreePhase } from "./worktree-remove.ts";
 import { selectWorktrees } from "./worktree-select.ts";
+import type { WorkspaceEvents } from "./workspace-host.ts";
 
 interface RemoveCommandOptions {
   runner: CommandRunner;
+  events?: WorkspaceEvents;
   progress: WorktreeProgress;
   withMutationLock: <T>(operation: () => Promise<T>) => Promise<T>;
   report: (text: string) => void;
@@ -27,7 +29,7 @@ export function formatRemoveProgress(phase: RemoveWorktreePhase, target: string)
 export async function removeInteractively(
   ctx: ExtensionCommandContext,
   repoPath: string,
-  { runner, progress, withMutationLock, report, reportError }: RemoveCommandOptions,
+  { runner, events, progress, withMutationLock, report, reportError }: RemoveCommandOptions,
 ): Promise<void> {
   if (ctx.mode !== "tui") throw new Error("当前模式不能交互收集参数，请向命令传入单个 JSON 对象");
   let completedAny = false;
@@ -79,7 +81,7 @@ export async function removeInteractively(
       for (let index = 0; index < inputs.length; index++) {
         try {
           results.push(await removeWorktree(inputs[index], {
-            runner, onProgress: (phase) => operation.update(formatRemoveProgress(phase, label(index))),
+            runner, events, onProgress: (phase) => operation.update(formatRemoveProgress(phase, label(index))),
           }, inspected[index]));
         } catch (error) {
           failure = { error };

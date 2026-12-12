@@ -1,4 +1,4 @@
-import { open, realpath, type FileHandle } from "node:fs/promises";
+import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { SessionManager, type ExtensionCommandContext, type SessionInfo } from "@earendil-works/pi-coding-agent";
@@ -43,7 +43,25 @@ export function workspaceSessionLabels(sessions: WorkspaceSession[]): string[] {
   return labels.map((label, index) => labels.indexOf(label) === labels.lastIndexOf(label) ? label : `${label} | ${index + 1}`);
 }
 
-export async function preflightWorkspaceSession(session: WorkspaceSession, targetCwd: string): Promise<void> {
+type SessionTarget = Pick<WorkspaceSession, "id" | "path" | "cwd">;
+
+/** 只接受原生会话明确记录的来源文件，不在同名目录里按时间猜选。 */
+export async function parentWorkspaceSession(ctx: Pick<ExtensionCommandContext, "sessionManager">): Promise<SessionTarget> {
+  const parent = ctx.sessionManager.getHeader()?.parentSession;
+  if (!parent || !path.isAbsolute(parent)) throw new Error("没有可确定的来源会话，当前会话保持不变");
+  try {
+    if (!(await lstat(parent)).isFile()) throw new Error();
+    const file = await open(parent, "r");
+    try {
+      const header = await readWorkspaceSessionHeader(file);
+      if (header?.type !== "session" || typeof header.id !== "string" || !header.id || header.id === ctx.sessionManager.getSessionId()
+        || typeof header.cwd !== "string" || !path.isAbsolute(header.cwd)) throw new Error();
+      return { path: await realpath(parent), id: header.id, cwd: await realpath(header.cwd) };
+    } finally { await file.close(); }
+  } catch { throw new Error("来源会话或原工作目录不可用，当前会话保持不变"); }
+}
+
+export async function preflightWorkspaceSession(session: SessionTarget, targetCwd: string): Promise<void> {
   const file = await open(session.path, "r");
   try {
     const stats = await file.stat();
@@ -85,7 +103,7 @@ export class WorkspaceRestoreError extends Error {
 
 export async function restoreWorkspaceSession(
   ctx: Pick<ExtensionCommandContext, "switchSession">,
-  session: WorkspaceSession,
+  session: SessionTarget,
   targetCwd: string,
 ): Promise<void> {
   await preflightWorkspaceSession(session, targetCwd);

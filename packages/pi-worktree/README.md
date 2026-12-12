@@ -1,6 +1,6 @@
 # @yefengr/pi-worktree
 
-Create and manage Git linked worktrees from Pi, resume an existing workspace's saved session, or move the current persistent session into a new worktree and continue the original task. Switching and migration use Pi's native session replacement and footer; they do not change the old process's working directory or install a custom status bar.
+Create and manage Git linked worktrees from Pi, resume an existing workspace's saved session, or move the current persistent session into a new worktree and continue the original task. Switching and migration use Pi's native session replacement and footer. The extension does not change the process working directory or install a custom status bar. An embedding host can rebind its own worker to the new directory.
 
 ## Requirements and installation
 
@@ -25,6 +25,7 @@ Uninstalling the extension does not delete worktrees, branches, or sessions.
 | `/worktree:create` | Collect a name, mode, and Git references, create the worktree, then migrate the persistent session |
 | `/worktree:switch` | Resume a saved session in the current repository's main workspace or a Pi-managed worktree |
 | `/worktree:migrate` | Migrate the session to an existing Pi-managed linked worktree |
+| `/worktree:return` | Resume the exact parent session in its original directory, without arguments or another model turn |
 | `/worktree:list` | List Pi-managed worktrees for the repository, newest first |
 | `/worktree:remove` | Select one or more worktrees, confirm the scope, and remove them safely |
 
@@ -40,7 +41,7 @@ Commands without arguments use native Pi dialogs in TUI mode. For scripted/RPC u
 /worktree:remove {"worktreePath":"/absolute/path/to/worktree","confirmed":true,"keepBranch":true}
 ```
 
-The paths above are placeholders: use the actual path returned by creation or listing. Only `worktree:switch` can return to the main workspace; `worktree:migrate` accepts managed linked worktrees only.
+The paths above are placeholders: use the actual path returned by creation or listing. Use `/worktree:return` to follow the native `parentSession` back to the source, including a project subdirectory. Standalone Pi can also return to a manually created worktree still registered in the same repository. This does not make it a managed switch, migration, or removal target. Embedding hosts retain their own authorization checks. If the source file or directory is unavailable, the current session stays open. The two conversations are never merged. Use `/worktree:switch` to choose another session. `/worktree:migrate` accepts managed linked worktrees only.
 
 ### Resume workspace sessions
 
@@ -92,11 +93,13 @@ The tool result includes `migrationStatus` (`scheduled` or `unavailable`), a rec
 
 Migration forks the existing persistent session into the target directory, preserving the source as its parent. It is not a second session-state system. The original session file is not rewritten to pretend it ran in another directory.
 
+When embedded in a managed host, the extension offers migration and removal to the host before writing a session or removing a workspace. The host can deny an operation (for example, when another session is using the target). A claimed operation is never retried outside the host. Ordinary Pi TUI and RPC use the native implementation without additional configuration.
+
 ### Known migration limitation: a new session has not been saved yet
 
-Deferred: `/worktree:migrate` and creation followed by migration can fail with `Cannot fork: source session file is empty or invalid` when the current persistent session has only setup records and no user or assistant message. Pi allocates a session path before creating the file, but migration currently treats that path as a readable source. The same error can therefore mean that the source file does not exist. The target worktree remains available.
+Pi may allocate a session path before writing the file. If a persistent session contains only setup records, `/worktree:migrate` or migration after creation can fail because there is no saved source to copy. Native Pi may report `Cannot fork: source session file is empty or invalid`; Pi Deck reports an unsaved source when the file is missing. The target worktree remains available.
 
-For migration, send an ordinary message in the source session, wait for the response to finish, and retry `/worktree:migrate` against the existing worktree. Do not recreate the worktree. This source-persistence case is recorded for a later migration fix; workspace session recovery through `/worktree:switch` does not require a saved source file.
+For migration, send an ordinary message in the source session, wait for the response to finish, and retry `/worktree:migrate` against the existing worktree. Do not recreate the worktree. Workspace session recovery through `/worktree:switch` does not require a saved source file.
 
 ## Ownership and safe removal
 

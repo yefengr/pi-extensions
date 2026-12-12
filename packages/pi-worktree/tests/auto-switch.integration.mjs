@@ -75,7 +75,13 @@ async function main() {
   writeFileSync(path.join(repo, "README.md"), "isolated synthetic fixture\n");
   git(repo, "add", "README.md");
   git(repo, "commit", "-qm", "fixture");
-  const sourceCwd = realpathSync.native(repo);
+  const manual = process.argv[2] === "manual-source";
+  const sourceRoot = manual ? path.join(fixture, "manual") : repo;
+  if (manual) {
+    git(repo, "worktree", "add", "-q", "-b", "manual", sourceRoot, "main");
+    mkdirSync(path.join(sourceRoot, "app"));
+  }
+  const sourceCwd = realpathSync.native(manual ? path.join(sourceRoot, "app") : sourceRoot);
   const targetCwd = path.join(realpathSync.native(fixture), "worktrees", targetName);
   writeFileSync(sourceSession, `${JSON.stringify({
     type: "session", version: 3, id: "33333333-3333-7333-8333-333333333333",
@@ -136,28 +142,28 @@ async function main() {
   assert.ok(footerAfterAuto.includes(await footerCwd(targetCwd)), `默认状态栏未显示目标目录：${footerAfterAuto}`);
   assert.ok(footerAfterAuto.includes(targetBranch));
 
-  // JSON 用于 RPC 自动验证；手动入口通过无参命令打开选择列表。
-  await rpc.request("prompt", { message: `/worktree:switch ${JSON.stringify({
-    repoPath: sourceCwd, worktreePath: sourceCwd,
-  })}` });
+  // 返回只使用原生来源关系，不依赖选择列表、路径或手写 ID。
+  await rpc.request("prompt", { message: "/worktree:return" });
   const back = await rpc.request("get_state");
   assert.equal(back.data.sessionFile, sourceSession, "返回必须恢复原会话文件，而非 fork");
   assert.equal(back.data.sessionId, "33333333-3333-7333-8333-333333333333");
   const backHeader = jsonLines(back.data.sessionFile)[0];
   assert.equal(realpathSync.native(backHeader.cwd), sourceCwd);
   assert.equal(backHeader.parentSession, undefined);
-  const footerAfterBack = await renderFooter(back.data.sessionFile, "main");
+  const footerAfterBack = await renderFooter(back.data.sessionFile, git(sourceCwd, "branch", "--show-current").trim());
   assert.ok(footerAfterBack.includes(await footerCwd(sourceCwd)));
   assert.equal(requests.length, 3, "手动切换不应触发模型");
-  await rpc.request("prompt", { message: `/worktree:switch ${JSON.stringify({
-    repoPath: sourceCwd, worktreePath: sourceCwd,
-  })}` });
-  const unchanged = await rpc.request("get_state");
-  assert.equal(unchanged.data.sessionFile, back.data.sessionFile, "选择当前工作区应保持原会话");
+  if (!manual) {
+    await rpc.request("prompt", { message: `/worktree:switch ${JSON.stringify({
+      repoPath: sourceCwd, worktreePath: sourceCwd,
+    })}` });
+    const unchanged = await rpc.request("get_state");
+    assert.equal(unchanged.data.sessionFile, back.data.sessionFile, "选择当前工作区应保持原会话");
+  }
   console.log(JSON.stringify({
     result: "passed", modelRequests: requests.length, automaticContinuation: true,
     builtInToolCwd: "target worktree", footerAfterAuto, footerAfterBack,
-    sameWorkspace: "no-op", manualSwitchModelRequests: 0,
+    source: manual ? "manual worktree subdirectory" : "main", manualSwitchModelRequests: 0,
   }, null, 2));
 }
 

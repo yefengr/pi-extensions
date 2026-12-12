@@ -1,6 +1,7 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { realpath } from "node:fs/promises";
 import { samePath } from "./worktree-paths.ts";
+import { requestMigration, type WorkspaceEvents } from "./workspace-host.ts";
 
 export interface SessionMigrationResult {
   status: "migrated" | "unavailable";
@@ -33,6 +34,7 @@ export async function migratePersistentSession(
   forker: SessionForker,
   successMessage = `Pi 会话已迁移到 ${targetCwd}`,
   continueTask = false,
+  host?: { events: WorkspaceEvents; created: boolean },
 ): Promise<SessionMigrationResult> {
   const normalizedTarget = await realpath(targetCwd);
   const sourceSessionFile = ctx.sessionManager.getSessionFile();
@@ -42,15 +44,8 @@ export async function migratePersistentSession(
 
   let migratedSessionFile: string | undefined;
   try {
-    const migrated = forker.forkFrom(sourceSessionFile, normalizedTarget);
-    migratedSessionFile = migrated.getSessionFile();
-    if (!migratedSessionFile) {
-      throw new Error("迁移后的 Pi 会话文件不可用");
-    }
-
     let replacementVerified = false;
-    const switchResult = await ctx.switchSession(migratedSessionFile, {
-      withSession: async (replacementCtx) => {
+    const withSession: Parameters<typeof requestMigration>[3] = async (replacementCtx) => {
         try {
           await verifyReplacementContext(replacementCtx, normalizedTarget);
         } catch (error) {
@@ -73,8 +68,18 @@ export async function migratePersistentSession(
             replacementCtx.ui.notify(`会话已切换，但自动继续任务失败：${message}`, "error");
           }
         }
-      },
-    });
+    };
+    const managed = requestMigration(host?.events, normalizedTarget, host?.created ?? false, withSession);
+    let switchResult: { cancelled: boolean };
+    if (managed) {
+      const result = await managed;
+      migratedSessionFile = result.sessionPath;
+      switchResult = result;
+    } else {
+      migratedSessionFile = forker.forkFrom(sourceSessionFile, normalizedTarget).getSessionFile();
+      if (!migratedSessionFile) throw new Error("迁移后的 Pi 会话文件不可用");
+      switchResult = await ctx.switchSession(migratedSessionFile, { withSession });
+    }
 
     if (switchResult.cancelled) {
       throw new SessionMigrationError(
@@ -83,6 +88,7 @@ export async function migratePersistentSession(
         migratedSessionFile,
       );
     }
+    if (!migratedSessionFile) throw new Error("迁移后的 Pi 会话文件不可用");
     if (!replacementVerified) {
       throw new SessionMigrationError(
         "Pi 会话切换后未能验证替换会话的 cwd",

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { discoverWorkspaceSessions, preflightWorkspaceSession, restoreWorkspaceSession, workspaceSessionLabels,
+import { discoverWorkspaceSessions, parentWorkspaceSession, preflightWorkspaceSession, restoreWorkspaceSession, workspaceSessionLabels,
   WorkspaceRestoreError, type WorkspaceSession } from "../src/workspace-sessions.ts";
 
 const id = "33333333-3333-7333-8333-333333333333";
@@ -25,6 +25,21 @@ async function fixture(run: (session: WorkspaceSession, root: string) => Promise
     await run({ path: file, id, cwd, firstMessage: "original history", modified: new Date(timestamp) }, cwd);
   } finally { await rm(root, { recursive: true, force: true }); }
 }
+
+test("无参返回只认原生父文件；缺失、指向自身或原件已删除时不会猜选其他历史", async () => fixture(async (session, root) => {
+  const parent = (parentSession?: string, current = "current") => parentWorkspaceSession({
+    sessionManager: { getHeader: () => ({ parentSession }), getSessionId: () => current },
+  } as never);
+  await assert.rejects(parent(), /没有可确定的来源会话/);
+  await assert.rejects(parent(session.path, session.id), /不可用/);
+  const cwd = path.join(root, "project");
+  await mkdir(cwd);
+  await writeFile(session.path, history(cwd));
+  assert.deepEqual(await parent(session.path), { id, path: session.path, cwd });
+  await writeFile(path.join(root, "other.jsonl"), history(cwd));
+  await rm(session.path);
+  await assert.rejects(parent(session.path), /不可用/);
+}));
 
 test("原生恢复保留目标原 ID、路径与内容，不访问空白源会话", async () => fixture(async (session, root) => {
   const before = await readFile(session.path, "utf8");

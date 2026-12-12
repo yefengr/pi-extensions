@@ -46,7 +46,7 @@ const ctx = {
     return { cancelled: false };
   },
 };
-assert.deepEqual([...extension.commands.keys()].sort(), ["worktree:create", "worktree:list", "worktree:migrate", "worktree:remove", "worktree:switch"]);
+assert.deepEqual([...extension.commands.keys()].sort(), ["worktree:create", "worktree:list", "worktree:migrate", "worktree:remove", "worktree:return", "worktree:switch"]);
 const createTool = extension.tools.get("worktree_create").definition;
 const params = { repoPath: repoReal, name: "tool-handoff", mode: "new-branch", baseRef: "main", branch: "feat/tool-handoff" };
 const result = await createTool.execute("create", params, undefined, undefined, ctx);
