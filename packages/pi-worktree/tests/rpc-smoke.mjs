@@ -54,7 +54,7 @@ const branch = `feat/rpc-${scenario}`;
 // create 类场景：验证工作树创建与分支；list/migrate 场景不创建
 const createScenarios = new Set(["persistent", "ephemeral", "after-failure", "default-repo-path"]);
 // default-repo-path 场景验证：不传 repoPath，命令缺省回落到会话 cwd
-const removeScenarios = new Set(["remove-default", "remove-keep"]);
+const removeScenarios = new Set(["remove-default", "remove-keep", "remove-delete"]);
 let removeTarget;
 if (removeScenarios.has(scenario)) {
   const root = path.join(path.dirname(agentDir), "worktrees");
@@ -100,7 +100,7 @@ const promptMessage = removeScenarios.has(scenario)
       repoPath: repoReal,
       worktreePath: realpathSync.native(removeTarget),
       confirmed: true,
-      ...(scenario === "remove-keep" ? { keepBranch: true } : {}),
+      ...(scenario === "remove-default" ? {} : { keepBranch: scenario === "remove-keep" }),
     })}`
   : scenario === "default-repo-list"
     ? "/worktree:list"
@@ -147,13 +147,11 @@ if (scenario === "persistent" || scenario === "default-repo-path") {
   if (!notice?.includes("创建：") || !notice.includes("最近提交：")) {
     throw new Error(`移除命令未显示工作树及时间：${records.map(JSON.stringify).join("\n")}`);
   }
-  if (scenario === "remove-keep" && !notice.includes("关联分支：已保留")) {
-    throw new Error("保留分支选项未生效");
+  const preserved = scenario !== "remove-delete";
+  if (!notice.includes(preserved ? "关联分支：已保留" : "关联分支：已删除")) {
+    throw new Error("分支处理结果不符合确认范围");
   }
-  if (scenario === "remove-default" && !notice.includes("关联分支：已删除")) {
-    throw new Error("默认没有删除分支");
-  }
-  if (runGit(repo, "branch", "--list", branch).includes(branch) !== (scenario === "remove-keep")) {
+  if (runGit(repo, "branch", "--list", branch).includes(branch) !== preserved) {
     throw new Error("命令输出与分支实际状态不一致");
   }
   console.log(JSON.stringify({ scenario, notice }, null, 2));

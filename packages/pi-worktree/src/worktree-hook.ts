@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import type { Stats } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
+import path from "node:path";
 import { WorktreeError, type CommandRunner } from "./worktree-types.ts";
 import { runChecked } from "./worktree-repository.ts";
 import { samePath } from "./worktree-paths.ts";
@@ -19,8 +20,9 @@ export interface HookRunOptions {
 export type HookRunner = (hookPath: string, phase: string, options: HookRunOptions) => Promise<void>;
 
 export async function inspectSetupHook(
-  hookPath: string, runner: CommandRunner, platform: NodeJS.Platform,
+  repoPath: string, runner: CommandRunner, platform: NodeJS.Platform,
 ): Promise<SetupHook> {
+  const hookPath = path.join(repoPath, ".pi", "worktree", "setup.sh");
   let stat: Stats;
   try { stat = await lstat(hookPath); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
@@ -40,15 +42,16 @@ export async function inspectSetupHook(
   } catch {
     throw new WorktreeError(`项目工作树钩子符号链接无法解析为普通文件：${hookPath}`, "validation");
   }
-  const result = await runChecked(runner, "git", ["hash-object", hookPath],
+  // 按源仓库的对象格式校验实际执行的字节，避免 Git 属性或 clean 过滤器改写待审批内容。
+  const result = await runChecked(runner, "git", ["-C", repoPath, "hash-object", "--no-filters", hookPath],
     `无法计算项目工作树钩子内容标识：${hookPath}`, "validation");
   const blob = result.stdout.trim();
   if (!blob) throw new WorktreeError("项目工作树钩子内容标识为空", "validation");
   return { setupHookPath: hookPath, setupHookResolvedPath: resolved, setupHookBlobId: blob };
 }
 
-export async function verifySetupHook(hook: SetupHook, runner: CommandRunner): Promise<void> {
-  const current = await inspectSetupHook(hook.setupHookPath!, runner, process.platform);
+export async function verifySetupHook(hook: SetupHook & { repoPath: string }, runner: CommandRunner): Promise<void> {
+  const current = await inspectSetupHook(hook.repoPath, runner, process.platform);
   if (!current.setupHookResolvedPath || !samePath(current.setupHookResolvedPath, hook.setupHookResolvedPath!)
     || current.setupHookBlobId !== hook.setupHookBlobId) {
     throw new Error("项目工作树钩子在批准后发生变化，拒绝执行");

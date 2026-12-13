@@ -57,8 +57,9 @@ export async function inspectRemoveWorktree(
   }
 
   const currentCwd = await realpath(normalizeRequiredString(input.currentCwd, "currentCwd"));
-  if (isPathWithinOrEqual(targetPath, currentCwd)) {
-    throw new WorktreeError("不能移除当前 Pi 会话所在工作树", "remove", targetPath);
+  // 原生 Pi 切换会话时不会修改进程 cwd，两者都必须在移除目标之外。
+  if (isPathWithinOrEqual(targetPath, currentCwd) || isPathWithinOrEqual(targetPath, process.cwd())) {
+    throw new WorktreeError("不能移除当前 Pi 会话或执行进程所在工作树", "remove", targetPath);
   }
 
   const record = await findRegisteredWorktree(repository.records, targetPath);
@@ -86,7 +87,12 @@ export async function inspectRemoveWorktree(
     throw new WorktreeError("目标工作树存在未提交变更，拒绝移除", "remove", targetPath);
   }
 
-  if (record.branch && !input.keepBranch) {
+  if (!record.head || record.detached === Boolean(record.branch)) {
+    throw new WorktreeError("无法确认目标工作树的 HEAD 状态，拒绝移除", "remove", targetPath);
+  }
+  if (record.detached) {
+    await verifyDetachedHead(repository.sourceRoot, record.head, targetPath, options.runner);
+  } else if (record.branch && input.keepBranch === false) {
     await verifyBranchCanBeDeleted(repository.sourceRoot, record.branch, targetPath, options.runner);
   }
 
@@ -157,7 +163,7 @@ async function executeRemoval(
     );
   }
 
-  if (branch && !input.keepBranch) {
+  if (branch && input.keepBranch === false) {
     reportProgress(options, "branch-remove");
     await deleteAssociatedBranch(repoPath, branch, targetPath, options.runner);
   }
@@ -168,8 +174,20 @@ async function executeRemoval(
     branch: inspected.branch,
     createdAt: inspected.createdAt,
     lastCommitAt: inspected.lastCommitAt,
-    branchStatus: !branch ? "not-applicable" : input.keepBranch ? "preserved" : "deleted",
+    branchStatus: !branch ? "not-applicable" : input.keepBranch === false ? "deleted" : "preserved",
   };
+}
+
+async function verifyDetachedHead(
+  repoPath: string, head: string, worktreePath: string, runner: CommandRunner,
+): Promise<void> {
+  // 其他工作树的 HEAD、远端跟踪引用和 reflog 都不提供持久保护。
+  const refs = await runChecked(runner, "git", [
+    "-C", repoPath, "for-each-ref", "--count=1", "--format=%(refname)", `--contains=${head}`, "refs/heads/", "refs/tags/",
+  ], "无法核验分离 HEAD 的持久引用，拒绝移除", "remove", worktreePath);
+  if (refs.killed || !/^refs\/(heads|tags)\/.+/.test(refs.stdout)) {
+    throw new WorktreeError("没有可确认包含分离 HEAD 提交的本地分支或标签，拒绝移除工作树", "remove", worktreePath);
+  }
 }
 
 async function verifyBranchCanBeDeleted(

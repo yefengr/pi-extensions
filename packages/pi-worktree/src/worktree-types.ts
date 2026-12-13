@@ -37,6 +37,8 @@ export interface CreateWorktreeInput {
   baseRef?: string;
   branch?: string;
   setupHookApproved?: boolean;
+  /** 如已指定，必须与审批时的脚本内容一致，不能代替显式批准。 */
+  setupHookBlobId?: string;
 }
 
 export interface CreateWorktreeResult {
@@ -70,7 +72,7 @@ export interface RemoveWorktreeInput {
   worktreePath: string;
   currentCwd: string;
   confirmed: boolean;
-  /** 仅移除工作树；默认同时安全删除关联本地分支。 */
+  /** 默认保留本地分支；仅显式 false 且确认移除时才尝试安全删除。 */
   keepBranch?: boolean;
 }
 

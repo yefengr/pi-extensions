@@ -94,7 +94,9 @@ async function runScenario(fixture, scenario) {
       },
       async select(_title, options) {
         assert.equal(statuses.size, 0, "范围选择期间不应显示执行状态");
-        return options[scenario === "batch-keep" ? 1 : 0];
+        assert.match(options[0], /默认保留本地分支/);
+        assert.match(options[1], /安全删除本地分支/);
+        return options[scenario === "batch-keep" ? 0 : 1];
       },
       async confirm(_title, body) {
         assert.equal(statuses.size, 0, "确认期间不应显示执行状态");
@@ -104,6 +106,7 @@ async function runScenario(fixture, scenario) {
         assert.match(body, /first/);
         assert.match(body, /second/);
         assert.match(body, /GMT[+-]?\d*/);
+        assert.match(body, scenario === "batch-keep" ? /保留 feat\/first/ : /安全删除 feat\/first/);
         if (scenario === "partial-stop") writeFileSync(path.join(paths[1], "dirty.txt"), "dirty\n");
         if (scenario === "branch-changed") git(paths[0], "switch", "-q", "-c", "feat/switched");
         if (scenario === "branch-delete-fail") {

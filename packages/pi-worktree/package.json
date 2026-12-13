@@ -1,6 +1,6 @@
 {
   "name": "@yefengr/pi-worktree",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Managed Git worktrees with persistent Pi session migration and automatic task continuation",
   "type": "module",
   "language": "zh-CN",
@@ -16,15 +16,20 @@
   "keywords": ["pi-package", "pi-extension", "worktree", "git", "session"],
   "engines": { "node": ">=22.19.0" },
   "publishConfig": { "access": "public" },
-  "exports": { ".": "./index.ts" },
+  "exports": {
+    ".": "./index.ts",
+    "./core": { "types": "./dist/core.d.ts", "import": "./dist/core.js" },
+    "./managed": { "types": "./dist/managed.d.ts", "import": "./dist/managed.js" }
+  },
   "pi": { "extensions": ["./index.ts"] },
   "scripts": {
     "test": "node --experimental-strip-types --test --test-concurrency=1 tests/*.test.ts && node tests/run-smokes.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
+    "prepack": "tsc -p tsconfig.build.json",
     "prepublishOnly": "npm run typecheck && npm run lint && npm test"
   },
-  "files": ["index.ts", "src", "README.md", "LICENSE", "CHANGELOG.md"],
+  "files": ["index.ts", "src", "dist", "README.md", "LICENSE", "CHANGELOG.md"],
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",

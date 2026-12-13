@@ -31,11 +31,10 @@ export { resolveAgentDir, resolveWorktreeRoot } from "./worktree-repository.ts";
 const WORKTREE_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MAX_WORKTREE_NAME_LENGTH = 40;
 const DEFAULT_BASE_REF = "HEAD";
-const SETUP_HOOK_PARTS = [".pi", "worktree", "setup.sh"] as const;
 
 export function validateCreateInput(input: CreateWorktreeInput, platform: NodeJS.Platform = process.platform): Required<
   Pick<CreateWorktreeInput, "repoPath" | "name" | "mode">
-> & Pick<CreateWorktreeInput, "baseRef" | "branch" | "setupHookApproved"> {
+> & Pick<CreateWorktreeInput, "baseRef" | "branch" | "setupHookApproved" | "setupHookBlobId"> {
   const repoPath = normalizeRequiredString(input.repoPath, "repoPath");
   const name = normalizeRequiredString(input.name, "name");
   const mode = input.mode;
@@ -67,7 +66,7 @@ export function validateCreateInput(input: CreateWorktreeInput, platform: NodeJS
     throw new WorktreeError("detached 模式必须提供 baseRef，且不能提供 branch", "validation");
   }
 
-  return { repoPath, name, mode, baseRef, branch, setupHookApproved: input.setupHookApproved };
+  return { repoPath, name, mode, baseRef, branch, setupHookApproved: input.setupHookApproved, setupHookBlobId: input.setupHookBlobId };
 }
 
 export async function inspectCreateRequest(
@@ -84,7 +83,10 @@ export async function inspectCreateRequest(
 }> {
   const validated = validateCreateInput(input, options.platform);
   const repository = await resolveRepository(validated.repoPath, options.runner);
-  const hook = await inspectSetupHook(path.join(repository.sourceRoot, ...SETUP_HOOK_PARTS), options.runner, options.platform ?? process.platform);
+  const hook = await inspectSetupHook(repository.sourceRoot, options.runner, options.platform ?? process.platform);
+  if (validated.setupHookBlobId !== undefined && validated.setupHookBlobId !== hook.setupHookBlobId) {
+    throw new WorktreeError("项目工作树钩子与已批准的内容不一致，请重新审查并批准", "hook-approval");
+  }
   const worktreeRoot = await resolveWorktreeRoot(options.env, true);
   const worktreePath = path.resolve(worktreeRoot, validated.name);
 

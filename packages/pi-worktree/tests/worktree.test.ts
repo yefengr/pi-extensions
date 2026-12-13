@@ -9,6 +9,7 @@ import {
   OWNERSHIP_MARKER_FILENAME,
   WorktreeError,
   createWorktree,
+  inspectRemoveWorktree,
   isStrictlyWithin,
   listWorktrees,
   parseWorktreePorcelain,
@@ -224,8 +225,8 @@ test("createWorktree 使用 PI_CODING_AGENT_DIR 并返回 Git 登记结果", asy
       { repoPath: repo, worktreePath: result.worktreePath, currentCwd: repo, confirmed: true },
       { runner: realRunner, env: { PI_CODING_AGENT_DIR: agentDir } },
     );
-    assert.equal(removed.branchStatus, "deleted");
-    assert.equal((await git(repo, "branch", "--list", "feat/test")).trim(), "");
+    assert.equal(removed.branchStatus, "preserved");
+    assert.match(await git(repo, "branch", "--list", "feat/test"), /feat\/test/);
   });
 });
 
@@ -278,7 +279,7 @@ test("createWorktree 拒绝工作树根目录中的符号链接目标占位", as
   });
 });
 
-test("removeWorktree 拒绝未确认、当前 cwd 和脏工作树，默认安全删除分支", async () => {
+test("removeWorktree 拒绝未确认、会话或进程所在、锁定和脏工作树，显式 keepBranch=false 才安全删除分支", async (t) => {
   await withFixture(async (fixture) => {
     const repo = await createRepository(fixture);
     const agentDir = path.join(fixture, "agent");
@@ -309,6 +310,17 @@ test("removeWorktree 拒绝未确认、当前 cwd 和脏工作树，默认安全
       "remove",
     );
 
+    const input = { repoPath: repo, worktreePath: created.worktreePath, currentCwd: repo, confirmed: true };
+    const options = { runner: realRunner, env: { PI_CODING_AGENT_DIR: agentDir } };
+    const nested = path.join(created.worktreePath, "subdir");
+    await mkdir(nested);
+    const cwd = t.mock.method(process, "cwd", () => nested);
+    try {
+      await assert.rejects(removeWorktree(input, options), /执行进程所在工作树/);
+    } finally { cwd.mock.restore(); }
+    await git(repo, "worktree", "lock", created.worktreePath);
+    await assert.rejects(removeWorktree(input, options), /locked/);
+    await git(repo, "worktree", "unlock", created.worktreePath);
     await writeFile(path.join(created.worktreePath, "dirty.txt"), "dirty\n", "utf8");
     await expectWorktreeError(
       () =>
@@ -321,7 +333,7 @@ test("removeWorktree 拒绝未确认、当前 cwd 和脏工作树，默认安全
     await rm(path.join(created.worktreePath, "dirty.txt"));
 
     const removed = await removeWorktree(
-      { repoPath: repo, worktreePath: created.worktreePath, currentCwd: repo, confirmed: true },
+      { repoPath: repo, worktreePath: created.worktreePath, currentCwd: repo, confirmed: true, keepBranch: false },
       { runner: realRunner, env: { PI_CODING_AGENT_DIR: agentDir } },
     );
     assert.equal(removed.branch, "feat/remove");
@@ -336,13 +348,14 @@ test("removeWorktree 拒绝未确认、当前 cwd 和脏工作树，默认安全
   });
 });
 
-test("removeWorktree 可仅移除工作树并保留未合并分支", async () => {
+test("removeWorktree 默认仅移除工作树，保留已有的未合并分支", async () => {
   await withFixture(async (fixture) => {
     const repo = await createRepository(fixture);
     const agentDir = path.join(fixture, "agent");
     const env = { PI_CODING_AGENT_DIR: agentDir };
+    await git(repo, "branch", "feat/keep", "main");
     const created = await createWorktree(
-      { repoPath: repo, name: "repo-keep", mode: "new-branch", baseRef: "main", branch: "feat/keep" },
+      { repoPath: repo, name: "repo-keep", mode: "existing-branch", branch: "feat/keep" },
       { runner: realRunner, env },
     );
     await writeFile(path.join(created.worktreePath, "feature.txt"), "committed\n", "utf8");
@@ -352,7 +365,7 @@ test("removeWorktree 可仅移除工作树并保留未合并分支", async () =>
     assert.equal(listed.worktrees[0].lastCommitAt, (await git(created.worktreePath, "show", "-s", "--format=%cI", "HEAD")).trim());
 
     const removed = await removeWorktree(
-      { repoPath: repo, worktreePath: created.worktreePath, currentCwd: repo, confirmed: true, keepBranch: true },
+      { repoPath: repo, worktreePath: created.worktreePath, currentCwd: repo, confirmed: true },
       { runner: realRunner, env },
     );
     assert.equal(removed.branchStatus, "preserved");
@@ -374,7 +387,7 @@ test("removeWorktree 在未合并分支时保留目录和分支", async () => {
     await git(created.worktreePath, "commit", "-qm", "feature");
     const error = await expectWorktreeError(
       () => removeWorktree(
-        { repoPath: repo, worktreePath: created.worktreePath, currentCwd: repo, confirmed: true },
+        { repoPath: repo, worktreePath: created.worktreePath, currentCwd: repo, confirmed: true, keepBranch: false },
         { runner: realRunner, env },
       ),
       "remove",
@@ -404,7 +417,7 @@ test("removeWorktree 在已合并主工作区但未合并上游时保留目录",
 
     const error = await expectWorktreeError(
       () => removeWorktree(
-        { repoPath: repo, worktreePath: created.worktreePath, currentCwd: repo, confirmed: true },
+        { repoPath: repo, worktreePath: created.worktreePath, currentCwd: repo, confirmed: true, keepBranch: false },
         { runner: realRunner, env },
       ),
       "remove",
@@ -433,7 +446,7 @@ test("removeWorktree 删除分支失败时报告部分成功", async () => {
     };
     const error = await expectWorktreeError(
       () => removeWorktree(
-        { repoPath: repo, worktreePath: created.worktreePath, currentCwd: repo, confirmed: true },
+        { repoPath: repo, worktreePath: created.worktreePath, currentCwd: repo, confirmed: true, keepBranch: false },
         { runner: failingRunner, env },
       ),
       "branch-remove",
@@ -463,7 +476,7 @@ test("removeWorktree 忽略上游查询中不属于目标分支的记录", async
       },
     };
     const removed = await removeWorktree(
-      { repoPath: repo, worktreePath: created.worktreePath, currentCwd: repo, confirmed: true },
+      { repoPath: repo, worktreePath: created.worktreePath, currentCwd: repo, confirmed: true, keepBranch: false },
       { runner: extraRefRunner, env },
     );
     assert.equal(removed.branchStatus, "deleted");
@@ -519,7 +532,7 @@ test("removeWorktree 删除分支命令异常时报告分支状态未确认", as
     };
     const error = await expectWorktreeError(
       () => removeWorktree(
-        { repoPath: repo, worktreePath: created.worktreePath, currentCwd: repo, confirmed: true },
+        { repoPath: repo, worktreePath: created.worktreePath, currentCwd: repo, confirmed: true, keepBranch: false },
         { runner: failingRunner, env },
       ),
       "branch-remove",
@@ -527,6 +540,31 @@ test("removeWorktree 删除分支命令异常时报告分支状态未确认", as
     assert.match(error.message, /工作树已移除.*分支状态未确认/);
     await assert.rejects(realpath(created.worktreePath));
     assert.match(await git(repo, "branch", "--list", "feat/throw"), /feat\/throw/);
+  });
+});
+
+test("分离 HEAD 须受本地分支或标签保护，预检后引用消失、仅远程跟踪或核验失败均禁止移除", async () => {
+  await withFixture(async (fixture) => {
+    const repo = await createRepository(fixture);
+    const options = { runner: realRunner, env: { PI_CODING_AGENT_DIR: path.join(fixture, "agent") } };
+    const { worktreePath } = await createWorktree({ repoPath: repo, name: "detached-risk", mode: "detached", baseRef: "main" }, options);
+    await git(worktreePath, "commit", "--allow-empty", "-qm", "unique");
+    const input = { repoPath: repo, worktreePath, currentCwd: repo, confirmed: true };
+    await assert.rejects(inspectRemoveWorktree(input, options), /分离 HEAD/);
+    await git(worktreePath, "update-ref", "refs/remotes/origin/only", "HEAD");
+    await assert.rejects(removeWorktree({ ...input, keepBranch: false }, options), /分离 HEAD/);
+    assert.equal((await git(repo, "branch", "--list")).trim(), "* main");
+    await git(worktreePath, "tag", "-a", "saved", "-m", "anchor");
+    const approved = await inspectRemoveWorktree(input, options);
+    const failed: CommandRunner = { run: (cmd, args) => args.includes("for-each-ref")
+      ? Promise.resolve({ code: 1, stdout: "refs/tags/saved", stderr: "failure", killed: false }) : realRunner.run(cmd, args) };
+    await assert.rejects(removeWorktree(input, { ...options, runner: failed }, approved), /无法核验/);
+    await git(repo, "tag", "-d", "saved");
+    await assert.rejects(removeWorktree(input, options, approved), /分离 HEAD/);
+    assert.equal(await realpath(worktreePath), worktreePath);
+    await git(worktreePath, "tag", "-a", "saved", "-m", "anchor");
+    assert.equal((await removeWorktree(input, options, approved)).branchStatus, "not-applicable");
+    assert.equal((await git(repo, "rev-parse", "saved^{commit}")).trim(), approved.head);
   });
 });
 
