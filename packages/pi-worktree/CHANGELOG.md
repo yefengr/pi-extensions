@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1
+
+- Clarify that managed `worktree_create` calls must include `task` when delegating work. The source session reports the handoff and leaves implementation to the new session. Creation without a task still waits for user input.
+
 ## 0.5.0
 
 - Keep local branches by default in native commands, tools and the shared core. Only an explicit `keepBranch: false` plus removal confirmation requests safe branch deletion. Refuse detached removal unless a local branch or tag contains the current commit.
