@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
-import { createWorktree, listWorktrees, WorktreeError, validateCreateInput, type CommandRunner } from "../src/core.ts";
+import { createWorktree, inspectCreateRequest, listWorktrees, WorktreeError, validateCreateInput, type CommandRunner } from "../src/core.ts";
 import type { DomainOptions } from "../src/worktree-repository.ts";
 import { isLexicallyWithin, samePath } from "../src/worktree-paths.ts";
 import { runPosixHook } from "../src/worktree-hook.ts";
@@ -135,6 +135,34 @@ test("native 9/10：已存在目标和已检出分支安全失败", async () => 
     await rm(f.target, { recursive: true });
     await assert.rejects(f.create({ mode: "existing-branch", branch: "main", baseRef: undefined }), stage("git-add"));
     await assert.rejects(realpath(f.target));
+  });
+});
+
+test("批准绑定已审查的脚本：内容变化、消失或只传 blob ID 时不执行钩子或创建分支", posixOnly, async () => {
+  await fixture(async (f) => {
+    const original = "exit 0\n";
+    const file = await f.hook(original);
+    await writeFile(path.join(f.repo, ".gitattributes"), "*.sh text\n");
+    const inspected = await inspectCreateRequest({ repoPath: f.repo, name: "sample", mode: "new-branch",
+      baseRef: "main", branch: "feat/sample" }, f.options);
+    const setupHookBlobId = inspected.setupHookBlobId;
+    assert.ok(setupHookBlobId);
+    const approved = { setupHookBlobId, setupHookApproved: true };
+    const phases: string[] = [];
+    const options: Partial<DomainOptions> = { hookRunner: async (_, phase) => { phases.push(phase); } };
+    await assert.rejects(f.create({ setupHookBlobId }, options), stage("hook-approval"));
+    await f.hook("exit 0\r\n");
+    assert.equal(await f.git("hash-object", file), setupHookBlobId, "Git 文本规范化会掩盖脚本内容变化");
+    await assert.rejects(f.create(approved, options), stage("hook-approval"));
+    await f.hook("exit 1\n");
+    await assert.rejects(f.create(approved, options), stage("hook-approval"));
+    await rm(file);
+    await assert.rejects(f.create(approved, options), stage("hook-approval"));
+    assert.deepEqual(phases, []);
+    assert.equal(await f.git("branch", "--list", "feat/sample"), "");
+    await f.hook(original);
+    assert.equal((await f.create(approved, options)).setupHook.blobId, setupHookBlobId);
+    assert.deepEqual(phases, ["before-create", "after-create"]);
   });
 });
 

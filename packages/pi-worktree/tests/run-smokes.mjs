@@ -14,7 +14,7 @@ const scenarios = [
   ["switch-smoke.mjs"],
   ["interactive-smoke.mjs"],
   ...["persistent", "ephemeral", "after-failure", "default-repo-path", "default-repo-list",
-    "migrate-no-worktree-path", "remove-default", "remove-keep"].map((scenario) => ["rpc-smoke.mjs", [scenario]]),
+    "migrate-no-worktree-path", "remove-default", "remove-keep", "remove-delete"].map((scenario) => ["rpc-smoke.mjs", [scenario]]),
   ["auto-switch.integration.mjs"],
   ["auto-switch.integration.mjs", ["manual-source"]],
 ];

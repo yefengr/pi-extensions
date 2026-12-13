@@ -44,6 +44,7 @@ const createSchema = Type.Object(
     setupHookApproved: Type.Optional(
       Type.Boolean({ description: "项目存在 .pi/worktree/setup.sh 时，确认已审查并批准执行" }),
     ),
+    setupHookBlobId: Type.Optional(Type.String({ description: "已审查脚本的 Git blob ID；传入后内容不符将拒绝创建" })),
   },
   { additionalProperties: false },
 );
@@ -63,8 +64,8 @@ const removeSchema = Type.Object(
       Type.String({ description: "登记目标工作树的 Git 仓库路径；缺省使用当前会话工作目录" }),
     ),
     worktreePath: Type.String({ description: "要移除的 Pi 工作树绝对路径" }),
-    confirmed: Type.Boolean({ description: "确认移除干净工作树；默认也安全删除关联本地分支" }),
-    keepBranch: Type.Optional(Type.Boolean({ description: "设为 true 时仅移除工作树、保留关联分支；默认 false" })),
+    confirmed: Type.Boolean({ description: "用户已明确确认移除干净工作树，不代表授权删除分支" }),
+    keepBranch: Type.Optional(Type.Boolean({ description: "默认 true，保留本地分支；仅在用户明确要求同时删除本地分支时设为 false" })),
   },
   { additionalProperties: false },
 );
@@ -167,7 +168,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerCommand(REMOVE_COMMAND, {
-    description: "交互多选并安全移除干净的非当前 Pi 管理工作树，成功后刷新列表；默认删除关联本地分支",
+    description: "交互多选并安全移除干净的非当前 Pi 管理工作树，成功后刷新列表；默认保留关联本地分支",
     handler: async (args, ctx) => {
       try {
         const parsed = parseJsonObject(args);
@@ -249,7 +250,7 @@ export default function (pi: ExtensionAPI) {
     name: "worktree_remove",
     label: "Remove Worktree",
     description:
-      "仅在 confirmed=true 时非强制移除指定仓库中由 Pi 管理且干净的工作树；默认安全删除关联本地分支，keepBranch=true 时只移除工作树。拒绝当前会话工作树，未合并分支拒绝移除。",
+      "仅在 confirmed=true 时非强制移除指定仓库中由 Pi 管理且干净的工作树；默认保留本地分支。仅在用户另有明确授权时传 keepBranch=false 安全删除已合并的本地分支。拒绝当前会话工作树和没有本地分支或标签保护的分离 HEAD。",
     parameters: removeSchema,
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       const target = path.basename(params.worktreePath);
@@ -326,6 +327,7 @@ async function collectCreateInput(
     );
     if (!approved) return undefined;
     input.setupHookApproved = true;
+    input.setupHookBlobId = inspected.setupHookBlobId;
   }
   return input;
 }
@@ -422,7 +424,7 @@ async function collectRequiredInput(
 }
 
 function parseKeepBranch(value: unknown): boolean {
-  if (value === undefined) return false;
+  if (value === undefined) return true;
   if (typeof value !== "boolean") throw new Error("keepBranch 必须是布尔值");
   return value;
 }

@@ -4,7 +4,7 @@ export type WorkspaceEvents = Pick<ExtensionAPI["events"], "emit">;
 type WithSession = NonNullable<Parameters<ExtensionCommandContext["switchSession"]>[1]>["withSession"];
 
 /** 总线不等待处理器。只接受 emit 返回前的认领，认领后的拒绝绝不重试原生写入。 */
-function claim<T>(events: WorkspaceEvents | undefined, channel: string, request: object): Promise<T> | undefined {
+export function claim<T>(events: WorkspaceEvents | undefined, channel: string, request: object): Promise<T> | undefined {
   if (!events) return;
   let result: Promise<T> | undefined;
   let accepting = true;

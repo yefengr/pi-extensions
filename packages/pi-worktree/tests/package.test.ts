@@ -51,12 +51,26 @@ test("真实 tarball 在新路径可加载并实际执行打包创建器，保�
     const [packed] = JSON.parse(run(process.execPath, [npmCli(), "pack", "--json", "--pack-destination", sandbox], root));
     const files = new Set<string>(packed.files.map((entry: { path: string }) => entry.path));
     for (const file of ["index.ts", "src/extension.ts", "src/worktree-remove.ts", "src/worktree-repository.ts",
-      "src/worktree-create.ts", "src/worktree-hook.ts", "src/worktree-paths.ts", "README.md", "LICENSE", "CHANGELOG.md"]) {
+      "src/worktree-create.ts", "src/worktree-hook.ts", "src/worktree-paths.ts", "README.md", "LICENSE", "CHANGELOG.md",
+      "dist/core.js", "dist/core.d.ts", "dist/managed.js", "dist/managed.d.ts"]) {
       assert.ok(files.has(file), file);
     }
     assert.equal([...files].some((file) => /(^|\/)(tests|node_modules|\.pi)(\/|$)|tsconfig|biome/.test(file)), false);
     assert.equal([...files].some((file) => file.endsWith(".sh")), false, "发布包不再携带 Shell 创建器");
     run("tar", ["-xzf", path.join(sandbox, packed.filename), "-C", sandbox], root);
+    // 从解包目录走包名自引用，确保验证的是 tarball 的 exports，且 Node 无须加载 TS。
+    run(process.execPath, ["--no-experimental-strip-types", "--input-type=module", "-e", `
+      import assert from "node:assert/strict";
+      import { inspectCreateRequest, validateCreateInput, inspectRemoveWorktree, removeWorktree } from "@yefengr/pi-worktree/core";
+      import { registerManagedWorktree } from "@yefengr/pi-worktree/managed";
+      assert.equal(typeof inspectCreateRequest, "function");
+      assert.equal(typeof inspectRemoveWorktree, "function");
+      assert.equal(typeof removeWorktree, "function");
+      assert.equal(validateCreateInput({ repoPath: process.cwd(), name: "packed", mode: "detached", baseRef: "HEAD" }).name, "packed");
+      const names = [];
+      registerManagedWorktree({ registerTool: ({ name }) => names.push(name) });
+      assert.deepEqual(names.sort(), ["worktree_create", "worktree_list", "worktree_remove"]);
+    `], path.join(sandbox, "package"));
     const repo = path.join(sandbox, "repo");
     const agentDir = path.join(sandbox, "agent");
     await mkdir(repo);
@@ -92,8 +106,8 @@ test("真实 tarball 在新路径可加载并实际执行打包创建器，保�
     const removed = await remove.execute("packed-remove", {
       worktreePath: details.worktreePath, confirmed: true,
     }, undefined, undefined, ctx as never);
-    assert.equal((removed.details as { branchStatus: string }).branchStatus, "deleted");
-    assert.equal(run("git", ["-C", repo, "branch", "--list", "feat/packed"], root).trim(), "");
+    assert.equal((removed.details as { branchStatus: string }).branchStatus, "preserved");
+    assert.match(run("git", ["-C", repo, "branch", "--list", "feat/packed"], root), /feat\/packed/);
   } finally {
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir;

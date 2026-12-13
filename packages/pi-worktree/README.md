@@ -1,6 +1,6 @@
 # @yefengr/pi-worktree
 
-Create and manage Git linked worktrees from Pi, resume an existing workspace's saved session, or move the current persistent session into a new worktree and continue the original task. Switching and migration use Pi's native session replacement and footer. The extension does not change the process working directory or install a custom status bar. An embedding host can rebind its own worker to the new directory.
+Create and manage Git linked worktrees from Pi, resume an existing workspace's saved session, or move the current persistent session into a new worktree and continue the original task. Switching and migration use Pi's native session replacement and footer. The extension does not change the process working directory or install a custom status bar. Pi Deck uses a separate managed entry point to create independent sessions without switching the source session.
 
 ## Requirements and installation
 
@@ -38,7 +38,7 @@ Commands without arguments use native Pi dialogs in TUI mode. For scripted/RPC u
 /worktree:list
 /worktree:switch {"worktreePath":"/absolute/path/to/worktree"}
 /worktree:migrate {"worktreePath":"/absolute/path/to/worktree"}
-/worktree:remove {"worktreePath":"/absolute/path/to/worktree","confirmed":true,"keepBranch":true}
+/worktree:remove {"worktreePath":"/absolute/path/to/worktree","confirmed":true}
 ```
 
 The paths above are placeholders: use the actual path returned by creation or listing. Use `/worktree:return` to follow the native `parentSession` back to the source, including a project subdirectory. Standalone Pi can also return to a manually created worktree still registered in the same repository. This does not make it a managed switch, migration, or removal target. Embedding hosts retain their own authorization checks. If the source file or directory is unavailable, the current session stays open. The two conversations are never merged. Use `/worktree:switch` to choose another session. `/worktree:migrate` accepts managed linked worktrees only.
@@ -73,7 +73,7 @@ Names contain lowercase letters, digits, and single hyphens, with a maximum leng
 
 **Windows does not support `.pi/worktree/setup.sh`.** If this path exists in the source repository, creation reports an explicit error before creating the worktree root, branch, or worktree, and before running any hook. Approval does not override this restriction; the hook is never silently skipped and Bash is not located or executed on Windows.
 
-On macOS/Linux, if the source repository contains `.pi/worktree/setup.sh`, creation requires explicit approval. The creator invokes it with `before-create` and `after-create` stages. Approval is bound to the inspected script content; review the file and any symlink target before approving it. TUI creation shows its path, resolved path, and content identifier. JSON/tool calls must set `setupHookApproved: true` only after that review.
+On macOS/Linux, if the source repository contains `.pi/worktree/setup.sh`, creation requires explicit approval. The creator invokes it with `before-create` and `after-create` stages. Approval is bound to the inspected script content; review the file and any symlink target before approving it. TUI creation shows its path, resolved path, and content identifier. Native JSON/tool calls must set `setupHookApproved: true` only after that review. Optionally send `setupHookBlobId` (the source repository's `git hash-object --no-filters .pi/worktree/setup.sh`) to pin an earlier review; a changed or missing script then blocks creation. The TUI pins the ID displayed at confirmation.
 
 Each hook runs in the source directory (`before-create`) or target directory (`after-create`), with the resolved absolute `PI_CODING_AGENT_DIR`, the stage argument, and `PI_WORKTREE_PHASE`, `PI_WORKTREE_SOURCE_ROOT`, `PI_WORKTREE_TARGET`, `PI_WORKTREE_BASE`, `PI_WORKTREE_BRANCH`, `PI_WORKTREE_NAME`, and `PI_WORKTREE_MODE` environment variables. The resolved file and content are checked again before each stage. Hook output is discarded; each stage has a two-minute timeout, and cancellation terminates its POSIX process group.
 
@@ -83,7 +83,7 @@ A failure after creation can leave the worktree for diagnosis; the error identif
 
 | Tool | Parameters |
 |---|---|
-| `worktree_create` | `name`, `mode`, optional `repoPath`, `baseRef`, `branch`, `setupHookApproved` |
+| `worktree_create` | `name`, `mode`, optional `repoPath`, `baseRef`, `branch`, `setupHookApproved`, `setupHookBlobId` |
 | `worktree_list` | Optional `repoPath` |
 | `worktree_remove` | `worktreePath`, `confirmed`, optional `repoPath`, `keepBranch` |
 
@@ -93,11 +93,11 @@ The tool result includes `migrationStatus` (`scheduled` or `unavailable`), a rec
 
 Migration forks the existing persistent session into the target directory, preserving the source as its parent. It is not a second session-state system. The original session file is not rewritten to pretend it ran in another directory.
 
-When embedded in a managed host, the extension offers migration and removal to the host before writing a session or removing a workspace. The host can deny an operation (for example, when another session is using the target). A claimed operation is never retried outside the host. Ordinary Pi TUI and RPC use the native implementation without additional configuration.
+The package root is the native Pi extension. Ordinary TUI and RPC sessions need no host. Embedders using this native entry can still coordinate migration and removal; a claimed request is never retried outside the host. Pi Deck instead loads the managed tools described below.
 
 ### Known migration limitation: a new session has not been saved yet
 
-Pi may allocate a session path before writing the file. If a persistent session contains only setup records, `/worktree:migrate` or migration after creation can fail because there is no saved source to copy. Native Pi may report `Cannot fork: source session file is empty or invalid`; Pi Deck reports an unsaved source when the file is missing. The target worktree remains available.
+Pi may allocate a session path before writing the file. If a persistent session contains only setup records, `/worktree:migrate` or migration after creation can fail because there is no saved source to copy. Native Pi may report `Cannot fork: source session file is empty or invalid`. The target worktree remains available.
 
 For migration, send an ordinary message in the source session, wait for the response to finish, and retry `/worktree:migrate` against the existing worktree. Do not recreate the worktree. Workspace session recovery through `/worktree:switch` does not require a saved source file.
 
@@ -105,9 +105,22 @@ For migration, send an ordinary message in the source session, wait for the resp
 
 Only Git-registered worktrees under the Pi worktree root with a valid Pi ownership marker are listed or removed. The marker remains **`pi-worktree-manager.json` in the worktree's Git administrative directory**, with `schemaVersion: 1` and an ISO creation time. This persistent format is intentionally unchanged so existing managed worktrees remain recognized; do not rename the marker.
 
-Removal requires explicit confirmation. It refuses the main workspace, the current session's worktree (including when the session is in a subdirectory), locked worktrees, dirty worktrees, and unregistered or unowned paths. By default it also safely deletes the local branch: the branch must already be merged into the main workspace's `HEAD` and its configured upstream, if any. It never forces removal or branch deletion. Set `keepBranch: true` to remove only the worktree and preserve the branch. Detached worktrees have no associated branch to delete.
+Removal requires explicit confirmation. It refuses the main workspace, the current session's or process's worktree (including subdirectories), locked worktrees, dirty worktrees, and unregistered or unowned paths. **Removal keeps the local branch by default**, whether it was created with the worktree or already existed. Confirmation alone never authorizes deleting a branch. Only if branch deletion is explicitly requested, select the second scope in the TUI or send `confirmed: true, keepBranch: false` in native JSON/tool calls. The branch must already be merged into the main workspace's `HEAD` and its configured upstream, if any; a failed preflight leaves both the worktree and branch in place. Removal and branch deletion are never forced. Remote branches are never deleted.
+
+A clean detached worktree can be removed only if a local branch (`refs/heads/`) or tag (`refs/tags/`) contains its current commit. A remote-tracking ref, another detached HEAD, or a reflog alone is not enough. If reachability cannot be verified, removal stops without creating a branch.
 
 Batch removal confirms the selected paths and scope, rechecks targets after confirmation, stops on failure, and reports partial success rather than implying all targets were removed. Listing and removal show creation and latest commit times in the process's local timezone; structured timestamps stay ISO strings.
+
+## Node.js and managed hosts
+
+The published package includes ESM JavaScript and declarations for two subpaths. Node.js can load them without a TypeScript loader. The root `index.ts` remains the Pi entry point.
+
+- `@yefengr/pi-worktree/core` exports the Git operations, types and errors without requiring an active session. Supply a `CommandRunner` and the intended agent environment. Use `inspectCreateRequest` to review a hook, then pass both `setupHookApproved: true` and the reviewed `setupHookBlobId` to `createWorktree`. For removal, call `inspectRemoveWorktree` and pass that inspection as the third argument of `removeWorktree` to recheck identity after confirmation. The same branch defaults and detached HEAD checks apply.
+- `@yefengr/pi-worktree/managed` exports `registerManagedWorktree(pi)` and the `ManagedWorktreeRequest` type. Load this entry **instead of** the native extension in a managed worker. It registers only `worktree_create`, `worktree_list` and `worktree_remove`, without native commands, migration or a Git fallback. The host supplies the project and session identity; tools do not accept repository or worktree paths.
+
+`worktree_list` takes no arguments. `worktree_create` uses `name`, `mode`, `branch` and `baseRef` as appropriate (use a commit hash for detached mode). Only pass `setupHookBlobId` for a reviewed and explicitly approved script. Omit `task` to start an independent session waiting for input. Otherwise supply a self-contained task with the relevant context, accessible references, constraints and acceptance criteria; the new session does not receive the conversation or uncommitted files. The host inherits the model and thinking level unless explicitly overridden with `provider`, `model` or `thinking`. `worktree_remove` takes `worktreeId` from the list and `confirmed: true`; set `deleteBranch: true` only with separate user authorization. Cleanup does not merge changes.
+
+The host must synchronously claim `pi:worktree:request` on `pi.events` with the payload's `claim(promise)` before the listener returns. It receives `request` and `signal` and owns authorization, cancellation, worktree occupancy, session startup and task delivery. The promise resolves to `{ text, details? }` or rejects with a safe error. Unclaimed, denied or failed requests never run locally or retry automatically; check the original result if a receipt is lost.
 
 ## Migration from the local extension
 

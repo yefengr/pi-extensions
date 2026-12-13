@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0
+
+- Keep local branches by default in native commands, tools and the shared core. Only an explicit `keepBranch: false` plus removal confirmation requests safe branch deletion. Refuse detached removal unless a local branch or tag contains the current commit.
+- Publish JavaScript and declarations for `/core` and `/managed`. Managed tools request independent sessions and cleanup from the host without a native fallback. The root extension keeps native TUI/RPC migration, continuation and return.
+- Pin setup hook approval to a reviewed `setupHookBlobId` when provided, including TUI confirmation. Reject changed or missing scripts before creation.
+
 ## 0.4.0
 
 - Add `/worktree:return` to reopen the exact parent session in its original directory, including a project subdirectory, without sending another prompt. If the source is missing, leave the current session open.

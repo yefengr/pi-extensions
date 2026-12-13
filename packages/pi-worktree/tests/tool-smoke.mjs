@@ -91,7 +91,7 @@ if (!listedResult.content[0].text.includes("创建：") || !listedResult.content
 const removeUpdates = [];
 const removedResult = await tool("worktree_remove").execute(
   "remove-1",
-  { ...(defaultRepoPath ? {} : { repoPath: repo }), worktreePath: target, confirmed: true },
+  { ...(defaultRepoPath ? {} : { repoPath: repo }), worktreePath: target, confirmed: true, keepBranch: false },
   new AbortController().signal,
   (update) => removeUpdates.push(update),
   context,
@@ -104,7 +104,7 @@ for (const update of [...updates, ...removeUpdates]) {
   assert.equal(update.details, undefined);
   assert.match(update.content[0].text, /已耗时 \d+ 秒/);
 }
-if (removedResult.details.branchStatus !== "deleted") throw new Error("工具默认未删除分支");
+if (removedResult.details.branchStatus !== "deleted") throw new Error("工具未按明确授权删除分支");
 if (runGit(repo, "branch", "--list", "feat/tool-smoke").trim()) {
   throw new Error("工具移除后分支仍存在");
 }
@@ -134,14 +134,14 @@ runGit(keptTarget, "add", "feature.txt");
 runGit(keptTarget, "commit", "-qm", "feature");
 const keepResult = await tool("worktree_remove").execute(
   "remove-keep",
-  { repoPath: repo, worktreePath: keptTarget, confirmed: true, keepBranch: true },
+  { repoPath: repo, worktreePath: keptTarget, confirmed: true },
   undefined,
   undefined,
   context,
 );
 if (keepResult.details.branchStatus !== "preserved") throw new Error("工具保留分支选项无效");
 if (!runGit(repo, "branch", "--list", "feat/tool-keep").includes("feat/tool-keep")) {
-  throw new Error("工具 keepBranch=true 后分支不存在");
+  throw new Error("工具默认移除后分支不存在");
 }
 
 assert.equal(uiStatusCalls, 0, "无 UI 工具不应访问终端状态");

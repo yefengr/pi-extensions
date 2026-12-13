@@ -10,6 +10,9 @@ import type { RemoveWorktreePhase } from "./worktree-remove.ts";
 import { selectWorktrees } from "./worktree-select.ts";
 import type { WorkspaceEvents } from "./workspace-host.ts";
 
+const PRESERVE_BRANCH = "仅移除工作树（默认保留本地分支）";
+const DELETE_BRANCH = "移除工作树并安全删除本地分支";
+
 interface RemoveCommandOptions {
   runner: CommandRunner;
   events?: WorkspaceEvents;
@@ -42,10 +45,10 @@ export async function removeInteractively(
     const selected = await selectWorktrees(ctx, candidates);
     if (!selected?.length) return;
     const scope = selected.some((record) => record.branch)
-      ? await ctx.ui.select("移除范围", ["移除工作树和本地分支（默认）", "仅移除工作树（保留本地分支）"])
-      : "移除工作树和本地分支（默认）";
+      ? await ctx.ui.select("移除范围", [PRESERVE_BRANCH, DELETE_BRANCH])
+      : PRESERVE_BRANCH;
     if (!scope) return;
-    const keepBranch = scope.startsWith("仅移除");
+    const keepBranch = scope !== DELETE_BRANCH;
     const inputs = selected.map((record): RemoveWorktreeInput => ({
       repoPath, worktreePath: record.path, currentCwd: ctx.cwd, confirmed: true, keepBranch,
     }));
