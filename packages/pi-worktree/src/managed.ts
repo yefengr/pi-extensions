@@ -55,7 +55,7 @@ export function registerManagedWorktree(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "worktree_create",
     label: "Create Worktree",
-    description: "在当前项目创建工作树和独立会话，来源会话保持在线。仅创建时省略 task，等待用户输入，不编造任务；有任务时整理独立说明并交给新会话执行。依赖不可访问的资料时先说明缺口。存在 .pi/worktree/setup.sh 时须先审查并取得明确批准。",
+    description: "在当前项目创建工作树和独立会话，来源会话保持在线。用户要求在独立工作空间执行任务时，必须通过 task 提供完整的任务说明，由新会话独立执行。来源会话只负责交接并汇报交接结果，不继续实施该任务。用户仅要求创建工作树时，省略 task，等待用户输入，不编造任务。依赖不可访问的资料时先说明缺口。存在 .pi/worktree/setup.sh 时须先审查并取得明确批准。",
     parameters: createSchema,
     async execute(_id, params, signal) {
       if (!Value.Check(createSchema, params)) throw new Error("创建工作树参数无效");
