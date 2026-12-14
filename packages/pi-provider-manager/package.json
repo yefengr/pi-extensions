@@ -1,0 +1,70 @@
+{
+  "name": "@yefengr/pi-provider-manager",
+  "version": "0.1.0",
+  "description": "Pi 供应商、Codex 账号与会话独立模型分组",
+  "type": "module",
+  "language": "zh-CN",
+  "license": "MIT",
+  "author": "yefengr",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yefengr/pi-extensions.git",
+    "directory": "packages/pi-provider-manager"
+  },
+  "homepage": "https://github.com/yefengr/pi-extensions/tree/main/packages/pi-provider-manager#readme",
+  "bugs": {
+    "url": "https://github.com/yefengr/pi-extensions/issues"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "provider",
+    "codex",
+    "session"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    ".": "./index.ts",
+    "./managed": "./dist/managed.js",
+    "./storage": "./dist/storage.js"
+  },
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs tests/*.test.ts",
+    "prepublishOnly": "npm run typecheck && npm run lint && npm test",
+    "prepack": "tsc -p tsconfig.build.json"
+  },
+  "files": [
+    "index.ts",
+    "src",
+    "dist",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-tui": "1.10.0",
+    "@types/node": "22.20.7",
+    "typebox": "1.4.7",
+    "typescript": "6.0.3"
+  }
+}

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.5.1
+
+- Inherit Pi Deck's managed provider in each child runtime. New children follow the parent group and resumed children retain their saved selection.
+
 ## 0.5.0
 
 - Show the child session's effective model and thinking level in the background Agents widget, including inherited settings and `off`. Shorten long model names before hiding the thinking level or terminal outcome on narrow terminals.

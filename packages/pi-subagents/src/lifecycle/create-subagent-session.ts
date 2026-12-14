@@ -123,7 +123,7 @@ export interface SessionFactoryIO {
    * The composition root decides whether any package extensions are excluded;
    * the identity function reproduces the child's default full inheritance.
    */
-  createLoaderSettingsManager: (parent: SettingsManager) => SettingsManager;
+  createLoaderSettingsManager: (parent: SettingsManager, managedProvider?: boolean) => SettingsManager;
   createSession: (opts: CreateSessionOptions) => Promise<{ session: AgentSession }>;
   /** Production always supplies lease and read-only target trust lookup. */
   acquireSessionLease?: (file: string, sessionId: string) => SessionLease;
@@ -227,11 +227,15 @@ export async function createSubagentSession(
     ? snapshot.projectTrusted === true
     : deps.io.getProjectTrust?.(cfg.effectiveCwd, agentDir) === true;
   const sessionSettings = deps.io.createSettingsManager(cfg.effectiveCwd, agentDir, projectTrusted);
-  const loaderSettings = deps.io.createLoaderSettingsManager(sessionSettings);
+  const childProvider = Reflect.get(snapshot.modelRegistry, Symbol.for('@yefengr/pi-provider-manager:child'));
+  const loaderSettings = childProvider
+    ? deps.io.createLoaderSettingsManager(sessionSettings, true)
+    : deps.io.createLoaderSettingsManager(sessionSettings);
 
   // Named built-ins retain the SDK's disabled/excluded extension policy. Parent
   // registered capabilities also prevent recreating built-ins suppressed by CLI.
   const extensionFactories = selectBuiltinExtensions(cfg.toolNames, { availableTools: snapshot.availableTools });
+  if (typeof childProvider === 'function') extensionFactories.push(childProvider as InlineExtension);
   let childAppendSources: string[] = [];
   let syncToolPrompt: ToolPromptSync | undefined;
   if (snapshot.promptOptions) {

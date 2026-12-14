@@ -11,6 +11,7 @@ export const PACKAGES = Object.freeze([
   { directory: "pi-task-efficiency", name: "@yefengr/pi-task-efficiency" },
   { directory: "pi-task-status", name: "@yefengr/pi-task-status" },
   { directory: "pi-subagents", name: "@yefengr/pi-subagents" },
+  { directory: "pi-provider-manager", name: "@yefengr/pi-provider-manager" },
   { directory: "pi-worktree", name: "@yefengr/pi-worktree" },
 ].map(Object.freeze));
 const STABLE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;

@@ -1,0 +1,141 @@
+import type { AuthInteraction, AuthResult, Provider } from "@earendil-works/pi-ai";
+import { ModelRuntime, readStoredCredential, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { credentialId, literalApiKey, NATIVE_OAUTH_PROVIDER } from "./types.ts";
+
+const CODEX_BASE_URL = "https://chatgpt.com/backend-api";
+const API_KEY_SOURCE = "Provider Manager";
+const emptyModels = () => [];
+
+export interface PMCredentials {
+  codexIdentity(id: string): string | undefined;
+  savedTypes(): Promise<ReadonlyMap<string, string>>;
+  apiKey(id: string, signal?: AbortSignal): Promise<string | undefined>;
+  saveKey(id: string, key: string, signal?: AbortSignal): Promise<void>;
+  loginCodex(id: string, interaction: AuthInteraction): Promise<void>;
+  logout(id: string, signal?: AbortSignal): Promise<void>;
+}
+
+// 私有 runtime 只负责认证；槽位不会出现在会话目录、/model 或 /login 里。
+export async function createCredentials(authPath: string) {
+  const runtime = await ModelRuntime.create({ authPath, modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
+  const codex = runtime.getProvider(NATIVE_OAUTH_PROVIDER);
+  if (!codex?.auth.oauth?.isSubscription || codex.baseUrl !== CODEX_BASE_URL) {
+    throw new Error("Pi 原生 Codex 认证不可用，未加载供应商管理。");
+  }
+  const builtin = codex;
+  const kinds = new Map<string, "api_key" | "oauth">();
+  const apiKeyAuth = {
+    name: API_KEY_SOURCE,
+    async login(interaction: AuthInteraction) {
+      const key = await interaction.prompt({ type: "secret", message: "API Key" });
+      return { type: "api_key" as const, key };
+    },
+    async resolve({ credential }: { credential?: { key?: string } }) {
+      return credential?.key ? { auth: { apiKey: credential.key }, source: API_KEY_SOURCE } : undefined;
+    },
+  };
+  function slot(id: string, kind: "api_key" | "oauth") {
+    const key = credentialId(id);
+    if (kinds.get(key) !== kind) {
+      runtime.registerNativeProvider({ ...builtin, id: key, getModels: emptyModels, getAllModels: emptyModels,
+        refreshModels: undefined, auth: kind === "oauth" ? builtin.auth : { apiKey: apiKeyAuth },
+      });
+      kinds.set(key, kind);
+    }
+    return key;
+  }
+  return {
+    builtin,
+    // 账号标识只用于本地比较。续期会更换令牌，不能靠令牌判断是否换了账号。
+    codexIdentity(id: string) {
+      const stored = readStoredCredential(credentialId(id), authPath);
+      return stored?.type === 'oauth' && typeof stored.accountId === 'string' ? stored.accountId : undefined;
+    },
+    // 列表只读凭据类型，不解析 Key，也不触发 OAuth 续期。
+    async savedTypes() {
+      const entries = await runtime.listCredentials();
+      return new Map(entries.map(({ providerId, type }) => [providerId, type]));
+    },
+    async apiKey(id: string, signal?: AbortSignal) {
+      const result = await runtime.getAuth(slot(id, "api_key"), { signal });
+      return result?.source === API_KEY_SOURCE ? result.auth.apiKey : undefined;
+    },
+    async saveKey(id: string, key: string, signal?: AbortSignal) {
+      await runtime.login(slot(id, "api_key"), "api_key", { signal, prompt: async () => literalApiKey(key), notify: () => {} });
+    },
+    async prepareCodex(id: string, interaction: AuthInteraction & {signal: AbortSignal}) {
+      // 手机确认期间只在内存保留结果。提交前由调用方重新核对配置和运行状态。
+      const result = await builtin.auth.oauth!.login(interaction);
+      return async () => {
+        interaction.signal.throwIfAborted();
+        const key = slot(id, 'oauth');
+        runtime.registerNativeProvider({ ...builtin, id: key, getModels: emptyModels, getAllModels: emptyModels,
+          refreshModels: undefined, auth: {oauth: {...builtin.auth.oauth!, login: async () => result}} });
+        await runtime.login(key, 'oauth', interaction);
+      };
+    },
+    async loginCodex(id: string, interaction: AuthInteraction) {
+      await runtime.login(slot(id, "oauth"), "oauth", interaction);
+    },
+    async logout(id: string, signal?: AbortSignal) {
+      await runtime.logout(credentialId(id), { signal });
+    },
+    async checkCodex(id: string, signal?: AbortSignal) {
+      const status = await runtime.checkAuth(slot(id, "oauth"), { signal });
+      return status?.type === "oauth" ? status : undefined;
+    },
+    async codexAuth(id: string, signal?: AbortSignal): Promise<AuthResult | undefined> {
+      const result = await runtime.getAuth(slot(id, "oauth"), { signal });
+      if (result?.source !== "OAuth" || !result.auth.apiKey ||
+        (result.auth.baseUrl && result.auth.baseUrl !== CODEX_BASE_URL)) return;
+      return result;
+    },
+    settle: () => runtime.settleCredentialWrites(),
+  };
+}
+
+export function registerCodexBridge(pi: ExtensionAPI, credentials: Awaited<ReturnType<typeof createCredentials>>,
+  accountForRequest: () => Promise<string | undefined>) {
+  let registry: ExtensionContext["modelRegistry"] | undefined;
+  let selectedProvider: (() => string | undefined) | undefined;
+  const isIntact = (current: ExtensionContext["modelRegistry"]) => current.getProvider(NATIVE_OAUTH_PROVIDER) === provider;
+  function assertSelection() {
+    // 显式 CLI 选模不限于菜单列表，但不能绕过 PM 的分组线路。
+    if (selectedProvider?.() === NATIVE_OAUTH_PROVIDER) throw new Error("请通过 pm/ 模型使用 Codex 订阅。");
+  }
+  const provider: Provider = {
+    ...credentials.builtin,
+    // 菜单使用可用模型快照；保留物理目录供 pm/ 虚拟模型派发。
+    filterModels: emptyModels, filterAllModels: emptyModels, refreshModels: undefined,
+    stream(model, transcript, options) {
+      assertSelection();
+      return credentials.builtin.stream(model, transcript, options);
+    },
+    streamSimple(model, transcript, options) {
+      assertSelection();
+      return credentials.builtin.streamSimple(model, transcript, options);
+    },
+    auth: { apiKey: {
+      name: "当前 PM 分组的 Codex 账号",
+      async check({ credential, signal }) {
+        if (credential || !registry || !isIntact(registry)) return;
+        const id = await accountForRequest().catch(() => undefined);
+        if (id) return credentials.checkCodex(id, signal);
+      },
+      async resolve({ credential, signal }) {
+        if (credential || !registry || !isIntact(registry)) return;
+        const id = await accountForRequest();
+        if (!id) return;
+        const result = await credentials.codexAuth(id, signal);
+        if (registry && isIntact(registry) && await accountForRequest() === id) return result;
+      },
+    } },
+  };
+  pi.registerProvider(provider);
+  return { bind: (ctx: ExtensionContext) => {
+    registry = ctx.modelRegistry;
+    selectedProvider = () => ctx.model?.provider;
+  }, isIntact };
+}
+
+export type CodexBridge = ReturnType<typeof registerCodexBridge>;
