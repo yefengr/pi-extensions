@@ -131,8 +131,16 @@ export default function (pi: ExtensionAPI) {
       createSettingsManager: (cwd, dir, projectTrusted) => SdkSettingsManager.create(cwd, dir, { projectTrusted }),
       // The exclusion policy is resolved here, at the composition root, so the
       // assembly factory stays free of it and gets a ready-made settings view.
-      createLoaderSettingsManager: (parent) => {
+      createLoaderSettingsManager: (parent, managedProvider) => {
         const excluded = new Set(settings.excludedExtensionPackages);
+        if (managedProvider) {
+          for (const view of [parent.getGlobalSettings(), parent.getProjectSettings()]) {
+            for (const pkg of view.packages ?? []) {
+              const source = typeof pkg === 'string' ? pkg : pkg.source;
+              if (/^npm:@yefengr\/pi-provider-manager(?:@|$)/.test(source)) excluded.add(source);
+            }
+          }
+        }
         if (excluded.size === 0) return parent;
         return SdkSettingsManager.fromStorage(createExcludedPackagesStorage(parent, excluded), {
           projectTrusted: parent.isProjectTrusted(),

@@ -17,6 +17,7 @@ on:
           - "@yefengr/pi-subagents"
           - "@yefengr/pi-task-efficiency"
           - "@yefengr/pi-task-status"
+          - "@yefengr/pi-provider-manager"
           - "@yefengr/pi-worktree"
 
 permissions:
