@@ -24,7 +24,9 @@ export default async function providerManagerExtension(pi: ExtensionAPI,managed?
   const authPath = path.join(getAgentDir(), "auth.json");
   const credentials = await createCredentials(authPath);
   let bridge: CodexBridge | undefined;
-  const runtime = createGroupRuntime(pi, configPath, credentials, () => bridge);
+  // 只有独立 Pi 注册了 /provider；共享运行时的错误也会传给没有命令入口的宿主。
+  const blockedStatus = managed ? "会话分组不可用 · 请重新选择分组" : "会话分组不可用 · 请用 /provider 重新应用";
+  const runtime = createGroupRuntime(pi, configPath, credentials, () => bridge, blockedStatus);
   const selection = createSessionSelection(pi, configPath);
   let initial=managed?.initial;
   bridge = registerCodexBridge(pi, credentials, runtime.accountForRequest);
@@ -56,9 +58,9 @@ export default async function providerManagerExtension(pi: ExtensionAPI,managed?
       selection.restore(ctx, initial?.groupId??config.activeGroupId);
       initial=undefined;
       await runtime.select(ctx, selection.groupId, sessionCatalog(ctx), undefined, true);
-      if (selection.groupId === null) ctx.ui.notify("当前会话未选择分组，请用 /provider 选择。", "info");
+      if (selection.groupId === null) ctx.ui.notify(managed ? "当前会话未选择分组。" : "当前会话未选择分组，请用 /provider 选择。", "info");
     } catch (error) {
-      runtime.block(error instanceof Error ? error.message : "会话分组恢复失败，请用 /provider 重新应用。");
+      runtime.block(error instanceof Error ? error.message : "会话分组恢复失败，请重新选择分组。");
       runtime.updateStatus(ctx);
       throw error;
     }
@@ -121,7 +123,7 @@ export default async function providerManagerExtension(pi: ExtensionAPI,managed?
     if (toolName !== "image_gen" || !bridge) return;
     const account = await runtime.accountForRequest().catch(() => undefined);
     if (!account || !bridge.isIntact(ctx.modelRegistry) || !await credentials.checkCodex(account)) {
-      return { block: true, reason: "当前分组没有可用的 Codex 生图授权，请用 /provider 核对分组与账号。" };
+      return { block: true, reason: "当前分组没有可用的 Codex 生图授权，请检查绑定的账号及其授权状态。" };
     }
   });
   pi.on("model_select", (_event, ctx) => runtime.updateStatus(ctx));

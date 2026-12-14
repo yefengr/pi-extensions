@@ -1,6 +1,6 @@
 {
   "name": "@yefengr/pi-provider-manager",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Pi 供应商、Codex 账号与会话独立模型分组",
   "type": "module",
   "language": "zh-CN",

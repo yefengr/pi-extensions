@@ -182,16 +182,24 @@ test('production PM: scoped OAuth requests, picture-only binding and hidden nati
     await call(first, 'A', 1, 'image_gen');
     await choose(second, images.name);
     await call(second, 'B', 1, 'image_gen');
-    await choose(second, pure.name);
-    assert.equal(second.modelRuntime.getProviderAuthStatus(codex).configured, false);
-    assert.equal(await second.modelRuntime.getAuth(codex), undefined);
-    await choose(second, gb.name);
   } else t.diagnostic('Image tool smoke disabled: set PROVIDER_MANAGER_IMAGE_EXTENSION.');
+  await choose(second, pure.name);
+  assert.equal(second.modelRuntime.getProviderAuthStatus(codex).configured, false);
+  assert.equal(await second.modelRuntime.getAuth(codex), undefined);
+  const blocked = await second.session.extensionRunner.emitToolCall({
+    type: 'tool_call', toolName: 'image_gen', toolCallId: randomUUID(), input: { prompt: 'fixture' },
+  });
+  assert.equal(blocked?.block, true);
+  assert.match(blocked.reason, /Codex 生图授权.*绑定的账号/);
+  assert.doesNotMatch(blocked.reason, /\/(?:provider|model)\b/);
+  await choose(second, gb.name);
   await call(second, 'B');
   if (managed) {
     await set(slot(A), credential('B'));
     assert.equal((await first.controller.binding()).stale, true);
-    await call(first, null);
+    const stale = await call(first, null);
+    assert.match(stale.errorMessage, /重新选择分组/);
+    assert.doesNotMatch(stale.errorMessage, /\/(?:provider|model)\b/);
     await choose(first, ga.name);
     await call(first, 'B');
     return;
