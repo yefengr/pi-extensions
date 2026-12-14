@@ -15,7 +15,8 @@ import { loadProviderConfig, normalizeBaseUrl, validateProviderConfig, withProvi
 import { NATIVE_OAUTH_KIND, type NativeOAuthModelRoute, type ProviderManagerConfig } from "./types.ts";
 
 const STATUS = "provider-manager.group";
-const STALE = "分组线路已被其他会话修改。请用 /provider 重新应用分组，或重启 Pi。";
+const STALE = "分组线路已被其他会话修改，请重新选择分组。";
+const missingModel = (id: string) => `当前分组未配置 pm/${id}，请切换模型或分组。`;
 const CODEX_OFFICIAL_BASE_URL = "https://chatgpt.com/backend-api";
 type Catalog = readonly Model<Api>[];
 type Keys = Map<string, string | undefined>;
@@ -101,18 +102,18 @@ function nativeTarget(ctx: ExtensionContext, route: NativeOAuthModelRoute, bridg
     throw new Error("Codex 模型不可用或原生配置被覆盖，未发送请求。");
   }
   if (!registry.isUsingOAuth(model)) {
-    throw new Error("此分组的 Codex 账号未授权。请用 /provider list 选择账号并重新授权。");
+    throw new Error("此分组的 Codex 账号未授权，请重新授权或更换绑定的账号。");
   }
   return model;
 }
 
-export function createGroupRuntime(pi: ExtensionAPI, configPath: string, credentials: PMCredentials, getBridge: () => CodexBridge | undefined) {
+export function createGroupRuntime(pi: ExtensionAPI, configPath: string, credentials: PMCredentials, getBridge: () => CodexBridge | undefined, blockedStatus: string) {
   const installed = new Map<string, ResolvedRoute>();
   let physicalIds = new Set<string>();
   let applied: ProviderManagerConfig | undefined;
   let selectedId: string | null = null;
   const groupOf = (config: ProviderManagerConfig) => config.groups?.find((group) => group.id === selectedId);
-  let blockedReason: string | undefined = "会话分组尚未恢复，请用 /provider 重新应用。";
+  let blockedReason: string | undefined = "会话分组尚未恢复，请稍后重试。";
   let appliedBinding: string | undefined;
   let appliedKeys: Keys = new Map();
   const placeholders = new Set<string>();
@@ -141,7 +142,7 @@ export function createGroupRuntime(pi: ExtensionAPI, configPath: string, credent
     const config = await currentConfig();
     return groupOf(config)?.codexAccountId;
   }
-  function block(reason = "会话分组恢复失败或恢复中，请用 /provider 重新应用。") { blockedReason = reason; }
+  function block(reason = "会话分组暂不可用，请稍后重试或重新选择分组。") { blockedReason = reason; }
   async function ensureSelection(ctx: ExtensionContext) {
     const last = ctx.sessionManager.getBranch().findLast((entry) => entry.type === "model_change");
     if (last?.type !== "model_change" || last.provider !== VIRTUAL_PROVIDER) return;
@@ -151,11 +152,11 @@ export function createGroupRuntime(pi: ExtensionAPI, configPath: string, credent
     placeholders.add(id);
     pi.registerVirtualModel({ provider: VIRTUAL_PROVIDER, id, name: id,
       input: ["text"],
-      route: async () => { throw new Error(blockedReason ?? `当前分组未配置 pm/${id}，请用 /provider 重新选择。`); },
+      route: async () => { throw new Error(blockedReason ?? missingModel(id)); },
     });
     await ctx.modelRegistry.refresh({ allowNetwork: false });
     const model = ctx.modelRegistry.find(VIRTUAL_PROVIDER, last.modelId);
-    if (!model || !await pi.setModel(model)) throw new Error("无法恢复会话 pm 模型，请用 /provider 或 /model 重新选择。");
+    if (!model || !await pi.setModel(model)) throw new Error("无法恢复会话模型，请重新选择模型或分组。");
   }
 
   function install(config: ProviderManagerConfig, routes: ResolvedRoute[], keys: Keys) {
@@ -184,12 +185,12 @@ export function createGroupRuntime(pi: ExtensionAPI, configPath: string, credent
           const config = await loadProviderConfig(configPath);
           if (blockedReason) throw new Error(blockedReason);
           const route = groupOf(config)?.routes.find((candidate) => candidate.modelId === id);
-          if (!route) throw new Error(`当前分组未配置 pm/${id}。请切换分组，或在 /model 中选择其他模型。`);
+          if (!route) throw new Error(missingModel(id));
           if (binding !== appliedBinding || fingerprint(config) !== binding || route.provider !== entry.route.provider || route.kind !== entry.route.kind) throw new Error(STALE);
           if (route.kind === NATIVE_OAUTH_KIND) return { model: nativeTarget(ctx, route, getBridge()), thinkingLevel };
           if (!physical || supplier?.id !== route.providerId) throw new Error(STALE);
           if (await credentials.apiKey(supplier.id, signal) !== key) throw new Error(STALE);
-          if (!key) throw new Error("此线路没有 API Key，请用 /provider list 选择供应商并更新 API Key。");
+          if (!key) throw new Error("此线路没有 API Key，请更新对应供应商的 API Key。");
           return { model: physical, thinkingLevel };
         },
       });
@@ -212,7 +213,7 @@ export function createGroupRuntime(pi: ExtensionAPI, configPath: string, credent
   function validate(ctx: ExtensionContext, config: ProviderManagerConfig, catalog: Catalog) {
     const routes = resolveRoutes(groupOf(config), config, catalog);
     if (ctx.model?.provider === VIRTUAL_PROVIDER && !routes.some(({ route }) => route.modelId === ctx.model?.id)) {
-      throw new Error("目标组未配置当前模型。请先用 /model 选择目标组也包含的模型或原生入口。");
+      throw new Error("目标组未配置当前模型。请先切换到两组共有的模型或原生模型。");
     }
     for (const entry of routes) {
       const virtualId = entry.route.modelId;
@@ -231,7 +232,7 @@ export function createGroupRuntime(pi: ExtensionAPI, configPath: string, credent
   function updateStatus(ctx: ExtensionContext) {
     if (!ctx.hasUI) return;
     if (blockedReason) {
-      ctx.ui.setStatus(STATUS, ctx.ui.theme.fg("dim", "会话分组不可用 · 请用 /provider 重新应用"));
+      ctx.ui.setStatus(STATUS, ctx.ui.theme.fg("dim", blockedStatus));
       return;
     }
     const config = applied;
@@ -296,7 +297,7 @@ export function createGroupRuntime(pi: ExtensionAPI, configPath: string, credent
         const routes = restoring ? resolveRoutes(groupOf(config), config, catalog) : validate(ctx, config, catalog);
         if (restoring && ctx.model?.provider === VIRTUAL_PROVIDER
           && !routes.some((entry) => entry.route.modelId === ctx.model?.id)) {
-          throw new Error("当前分组未配置历史 pm 模型，请用 /provider 或 /model 重新选择。");
+          throw new Error("当前分组未配置此会话之前使用的模型，请切换模型或分组。");
         }
         install(config, routes, await keysFor(config));
       });
