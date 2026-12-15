@@ -70,6 +70,7 @@ export interface SubagentManagerOptions {
   /** Live accessor for the session-retention windows; defaults applied when absent. */
   getRetentionPolicy?: () => RetentionPolicy;
   observer?: SubagentManagerObserver;
+  onBackgroundChange?: (active: boolean) => void;
 }
 
 export interface AgentSpawnConfig {
@@ -105,6 +106,8 @@ export class SubagentManager {
   private agents = new Map<string, Subagent>();
   private sweepInterval: ReturnType<typeof setInterval>;
   private readonly observer?: SubagentManagerObserver;
+  private readonly background = new Set<Subagent>();
+  private readonly onBackgroundChange?: (active: boolean) => void;
   private readonly createSubagentSession: (params: CreateSubagentSessionParams) => Promise<SubagentSession>;
   private readonly limiter: ConcurrencyLimiter;
   private readonly baseCwd: string;
@@ -123,6 +126,7 @@ export class SubagentManager {
     this.limiter = options.limiter;
     this.baseCwd = options.baseCwd;
     this.observer = options.observer;
+    this.onBackgroundChange = options.onBackgroundChange;
     this.getRunConfig = options.getRunConfig;
     this.getRetentionPolicy = options.getRetentionPolicy;
     // Periodically release the heavy session of terminal agents past their
@@ -149,9 +153,19 @@ export class SubagentManager {
     };
   }
 
+  get backgroundInvocations(): ReadonlySet<Subagent> { return this.background; }
+
+  private admitBackground(agent: Subagent): void {
+    this.background.add(agent);
+    if (this.background.size === 1) this.onBackgroundChange?.(true);
+  }
+
   /** Compose a per-agent lifecycle observer from manager and spawn-config concerns. */
   private buildObserver(options: AgentSpawnConfig): SubagentLifecycleObserver {
     return {
+      onBackgroundIdle: (agent) => {
+        if (this.background.delete(agent) && !this.background.size) this.onBackgroundChange?.(false);
+      },
       onStarted: (agent) => {
         this.observer?.onSubagentStarted(agent);
       },
@@ -213,6 +227,7 @@ export class SubagentManager {
     this.agents.set(id, record);
 
     if (options.isBackground) {
+      this.admitBackground(record);
       this.observer?.onSubagentCreated(record);
     }
 
@@ -271,10 +286,13 @@ export class SubagentManager {
       const previousIndex = agent.invocationIndex;
       const run = agent.resume(prompt, invocation, limits, signal, {
         runInBackground: true,
-        schedule: (thunk, invocationIndex) => this.limiter.schedule(thunk, {
-          timeoutMs,
-          onTimeout: () => agent.queueTimedOut(timeoutMs, invocationIndex),
-        }),
+        schedule: (thunk, invocationIndex) => {
+          this.admitBackground(agent);
+          return this.limiter.schedule(thunk, {
+            timeoutMs,
+            onTimeout: () => agent.queueTimedOut(timeoutMs, invocationIndex),
+          });
+        },
       });
       // Validation refusals leave the old invocation untouched and must reach the
       // caller; accepted run failures are captured by Subagent's terminal funnel.

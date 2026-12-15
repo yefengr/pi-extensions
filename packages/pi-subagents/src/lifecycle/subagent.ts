@@ -50,6 +50,8 @@ export interface SubagentLifecycleObserver {
 	onRunFinished?(agent: Subagent): void;
 	/** Fires once when a resumed run reaches a terminal state. */
 	onResumeFinished?(agent: Subagent): void;
+	/** Unlike a terminal record, this includes late work beyond the abort grace. */
+	onBackgroundIdle?(agent: Subagent): void;
 	/** Fires on compaction events during the run. */
 	onCompacted?(agent: Subagent, info: CompactionInfo): void;
 }
@@ -412,7 +414,7 @@ export class Subagent {
 		} finally {
 			control.dispose();
 			this.invocationInFlight = false;
-			if (this.closingRequested) void this.releaseSession();
+			this.checkSettled();
 		}
 	}
 
@@ -546,7 +548,7 @@ export class Subagent {
 		} finally {
 			control.dispose();
 			this.invocationInFlight = false;
-			if (this.closingRequested) void this.releaseSession();
+			this.checkSettled();
 		}
 	}
 
@@ -628,6 +630,7 @@ export class Subagent {
 	private finishQueuedInvocation(): void {
 		if (this.lifecycleInvocation.kind === "resume") this.execution.observer?.onResumeFinished?.(this);
 		else this.execution.observer?.onRunFinished?.(this);
+		this.checkSettled();
 	}
 
 	/** Cancel the current invocation and release any non-cooperative waiter. */
@@ -711,11 +714,17 @@ export class Subagent {
 		} catch (error) { this.cleanupUnsafe = true; debugLog("child session close", error); }
 	}
 
+	private checkSettled(): void {
+		if (this.invocationInFlight || this.turnLoopInFlight || this.preparationInFlight || this.isActive()) return;
+		if (this.isBackground) this.execution.observer?.onBackgroundIdle?.(this);
+		if (this.closingRequested) void this.releaseSession();
+	}
+
 	private trackPreparation<T>(operation: Promise<T>): Promise<T> {
 		this.preparationInFlight++;
 		const settled = () => {
 			this.preparationInFlight--;
-			if (this.closingRequested) void this.releaseSession();
+			this.checkSettled();
 		};
 		void operation.then(settled, settled);
 		return operation;
@@ -738,10 +747,11 @@ export class Subagent {
 	/** Keep a late non-cooperative turn loop from being resumed concurrently. */
 	private trackTurnLoop<T>(operation: Promise<T>): Promise<T> {
 		this.turnLoopInFlight = true;
-		void operation.then(
-			() => { this.turnLoopInFlight = false; if (this.closingRequested) void this.releaseSession(); },
-			() => { this.turnLoopInFlight = false; if (this.closingRequested) void this.releaseSession(); },
-		);
+		const settled = () => {
+			this.turnLoopInFlight = false;
+			this.checkSettled();
+		};
+		void operation.then(settled, settled);
 		return operation;
 	}
 

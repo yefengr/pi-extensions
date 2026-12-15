@@ -145,6 +145,7 @@ export class NotificationManager implements NotificationSystem {
   // are withheld here — where record.consumed is still consultable — and
   // flushed once the run settles.
   private pendingNudges = new Map<string, Subagent>();
+  private silenced = new WeakMap<Subagent, number>();
   private parentRunActive = false;
   private disposed = false;
 
@@ -155,11 +156,17 @@ export class NotificationManager implements NotificationSystem {
     ) => void,
   ) {}
 
+  // A resume reuses the record, but not the invocation being stopped.
+  silenceCurrent(active: Iterable<Subagent>): void {
+    this.pendingNudges.clear();
+    for (const record of active) this.silenced.set(record, record.invocationIndex);
+  }
+
   sendCompletion(record: Subagent): void {
     // The session is gone. It is the aborts fired during shutdown that reach
     // here, and with no parent run active a nudge would go straight out as an
     // unrecallable followUp.
-    if (this.disposed) return;
+    if (this.disposed || this.silenced.get(record) === record.invocationIndex) return;
     // Consumption is domain state on the record; the nudge is a pure
     // announcement. Skip if the parent already pulled the result (enqueue-time
     // guard); emitIndividualNudge re-reads record.consumed when the nudge is

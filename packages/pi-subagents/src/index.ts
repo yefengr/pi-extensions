@@ -183,7 +183,11 @@ export default function (pi: ExtensionAPI) {
   // It knows nothing about agents or the manager — dependency direction is strictly manager → limiter.
   const limiter = new ConcurrencyLimiter(() => settings.maxConcurrent);
 
+  let closed = false;
   const manager = new SubagentManager({
+    onBackgroundChange: (active) => {
+      if (!closed) pi.events.emit("pi:background:state", { source: "pi-subagents", active });
+    },
     createSubagentSession: (params) => createSubagentSession(params, subagentSessionDeps),
     coldResume: {
       store: persisted, acquireLease: acquireSessionLease,
@@ -205,7 +209,11 @@ export default function (pi: ExtensionAPI) {
   const lifecycle = new SessionLifecycleHandler(
     runtime,
     manager,
-    () => notifications.dispose(),
+    () => {
+      closed = true;
+      unsubscribeStop();
+      notifications.dispose();
+    },
     unpublishSubagentsService,
   );
 
@@ -226,6 +234,12 @@ export default function (pi: ExtensionAPI) {
   // the user has turned that policy off. The predicate is read at abort time.
   const interrupt = new InterruptHandler(manager, () => settings.abortAllOnInterrupt);
   pi.on("turn_start", (_event, ctx) => interrupt.handleTurnStart(ctx));
+  const unsubscribeStop = pi.events.on("pi:background:stop", () => {
+    // Queued cancellation notifies synchronously. Disarm the subsequent parent interrupt first.
+    notifications.silenceCurrent(manager.backgroundInvocations);
+    interrupt.handleTurnStart({ signal: undefined });
+    manager.abortAll();
+  });
 
   // ---- Agent tool ----
 

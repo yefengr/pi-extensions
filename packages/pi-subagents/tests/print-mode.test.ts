@@ -51,6 +51,7 @@ function makePi() {
     } as any,
     tools,
     handlers,
+    eventHandlers,
   };
 }
 
@@ -89,7 +90,7 @@ describe("print mode background notifications", () => {
     isolatedAgentDir = undefined;
   });
 
-  it("ignores stale-context errors from delayed completion nudges", async () => {
+  it.each([false, true])("persists completion and drops withheld nudges only on explicit stop (%s)", async stop => {
     // Do not inherit a user's global agent definitions: they may disable or
     // override the built-in general-purpose type the test deliberately uses.
     isolatedAgentDir = mkdtempSync(join(tmpdir(), "subagents-print-mode-"));
@@ -98,7 +99,7 @@ describe("print mode background notifications", () => {
       toSubagentSession(createSubagentSessionStub(createMockSession(), "/sessions/child.jsonl")),
     );
 
-    const { pi, tools, handlers } = makePi();
+    const { pi, tools, handlers, eventHandlers } = makePi();
     subagentsExtension(pi);
     expect(pi.registerCommand.mock.calls.map(([name]: [string]) => name)).toEqual([
       "subagents:settings",
@@ -134,11 +135,18 @@ describe("print mode background notifications", () => {
     expect(launch.content[0]?.text).toContain("Agent started in background.");
     await Promise.resolve();
     await vi.advanceTimersByTimeAsync(100); // allow the scheduled background run to settle
+    expect(pi.events.emit.mock.calls.filter(([name]: string[]) => name === "pi:background:state")).toEqual([
+      ["pi:background:state", { source: "pi-subagents", active: true }],
+      ["pi:background:state", { source: "pi-subagents", active: false }],
+    ]);
+    expect(pi.sendMessage).not.toHaveBeenCalled();
+    if (stop) eventHandlers.get("pi:background:stop")({});
     await handlers.get("agent_settled")?.({}, ctx);
 
     expect(createSubagentSession).toHaveBeenCalled();
     expect(pi.events.emit).toHaveBeenCalledWith("subagents:completed", expect.anything());
-    expect(pi.sendMessage).toHaveBeenCalled();
+    expect(pi.appendEntry).toHaveBeenCalledWith("subagents:record", expect.anything());
+    expect(pi.sendMessage).toHaveBeenCalledTimes(stop ? 0 : 1);
 
     await handlers.get("session_shutdown")?.({}, makeHeadlessCtx());
   });
