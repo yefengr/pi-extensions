@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.5.2
+
+- Fix `ENOENT` on first subagent startup with Pi SDK 1.10.0 by creating the session directory before taking the exclusive lease. Cold resume still requires the original directory and transcript.
+
 ## 0.5.1
 
 - Inherit Pi Deck's managed provider in each child runtime. New children follow the parent group and resumed children retain their saved selection.

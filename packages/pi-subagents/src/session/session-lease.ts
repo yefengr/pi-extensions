@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 /** Local extension ownership only; a crashed owner deliberately leaves its lease behind. */
@@ -9,9 +9,11 @@ export interface SessionLease {
   release(): void;
 }
 
-export function acquireSessionLease(file: string, sessionId: string): SessionLease {
+export function acquireSessionLease(file: string, sessionId: string, options?: { createDirectory: boolean }): SessionLease {
   if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) throw new Error("Invalid child session ID for lease");
-  const path = join(realpathSync(dirname(file)), `.${sessionId}.subagents-lease`);
+  const directory = dirname(file);
+  if (options?.createDirectory) mkdirSync(directory, { recursive: true });
+  const path = join(realpathSync(directory), `.${sessionId}.subagents-lease`);
   const token = randomUUID();
   let descriptor: number;
   try { descriptor = openSync(path, "wx", 0o600); }

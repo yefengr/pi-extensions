@@ -29,7 +29,7 @@ import type { ModelRegistry } from "#src/session/model-resolver";
 import { createPromptInheritanceExtension, inheritPromptOptions, type ToolPromptSync } from "#src/session/prompt-inheritance";
 import type { CheckpointManager } from "#src/session/recovery-checkpoint";
 import { type AssemblerIO, assembleSessionConfig } from "#src/session/session-config";
-import type { SessionLease } from "#src/session/session-lease";
+import type { acquireSessionLease, SessionLease } from "#src/session/session-lease";
 import { normalizeToolNames } from "#src/session/tool-names";
 import type {
   ParentSessionInfo,
@@ -126,7 +126,7 @@ export interface SessionFactoryIO {
   createLoaderSettingsManager: (parent: SettingsManager, managedProvider?: boolean) => SettingsManager;
   createSession: (opts: CreateSessionOptions) => Promise<{ session: AgentSession }>;
   /** Production always supplies lease and read-only target trust lookup. */
-  acquireSessionLease?: (file: string, sessionId: string) => SessionLease;
+  acquireSessionLease?: typeof acquireSessionLease;
   getProjectTrust?: (cwd: string, agentDir: string) => boolean;
   assemblerIO: AssemblerIO;
 }
@@ -198,7 +198,10 @@ export async function createSubagentSession(
   if (!params.recovery) sessionManager.newSession({ parentSession: params.parentSession?.parentSessionId });
   const sessionId = sessionManager.getSessionId();
   const outputFile = sessionManager.getSessionFile();
-  lease ??= outputFile ? deps.io.acquireSessionLease?.(outputFile, sessionId) : undefined;
+  if (!params.recovery && outputFile) {
+    // SDK 1.10 延迟到首次写入才建目录；只有新会话可以在取锁前补建。
+    lease = deps.io.acquireSessionLease?.(outputFile, sessionId, { createDirectory: true });
+  }
   const env = await deps.io.detectEnv(deps.exec, effectiveCwd);
 
   // Assemble session configuration (synchronous, no SDK objects).
