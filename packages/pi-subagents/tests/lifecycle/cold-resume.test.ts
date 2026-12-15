@@ -126,6 +126,18 @@ describe("cold resume coordination", () => {
     expect(setup.manager.listAgents()).toEqual([]);
   });
 
+  it("does not recreate a directory that disappears between recovery validation and lease acquisition", async () => {
+    const setup = arrange();
+    setup.io.acquireLease.mockImplementationOnce((file, id) => {
+      rmSync(fixture.childDirectory, { recursive: true });
+      return acquireSessionLease(file, id);
+    });
+    await expect(setup.manager.restore(fixture.record.id, setup.snapshot, setup.config)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(existsSync(fixture.childDirectory)).toBe(false);
+    expect(setup.io.open).not.toHaveBeenCalled();
+    expect(setup.createSession).not.toHaveBeenCalled();
+  });
+
   it.each(["transcript tail", "parent branch"])("rereads %s after acquiring the lease and refuses stale preflight data", async (changed) => {
     const setup = arrange();
     let acquiredPath = "";

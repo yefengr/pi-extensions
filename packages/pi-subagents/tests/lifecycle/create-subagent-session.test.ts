@@ -1,7 +1,12 @@
-import type { AgentSession, BuildSystemPromptOptions, ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type AgentSession, type BuildSystemPromptOptions, type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createSubagentSession } from "#src/lifecycle/create-subagent-session";
 import { SubagentSession } from "#src/lifecycle/subagent-session";
+import { deriveSubagentSessionDir } from "#src/session/session-dir";
+import { acquireSessionLease } from "#src/session/session-lease";
 import { STUB_SNAPSHOT } from "#test/helpers/stub-ctx";
 import {
   createAgentLookup,
@@ -67,6 +72,26 @@ describe("createSubagentSession — assembly", () => {
 
     expect(sub.sessionId).toBe("child-session-id");
     expect(sub.outputFile).toBe("/sessions/child.jsonl");
+  });
+
+  it("leases a new session before the SDK has created its directory or transcript", async ({ onTestFinished }) => {
+    const root = mkdtempSync(join(tmpdir(), "subagent-first-start-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const parentSession = { parentSessionId: "parent", parentSessionFile: join(root, "parent.jsonl") };
+    const directory = deriveSubagentSessionDir(parentSession.parentSessionFile, root);
+    const manager = SessionManager.create(root, directory);
+    // SDK 1.7 会提前建目录；还原 1.10 首次写入之前的磁盘状态。
+    rmSync(join(root, "parent"), { recursive: true, force: true });
+    io.deriveSessionDir.mockImplementation(deriveSubagentSessionDir);
+    io.createSessionManager.mockReturnValue(manager);
+
+    const child = await createSubagentSession(
+      { snapshot: { ...STUB_SNAPSHOT, cwd: root }, type: "Explore", parentSession },
+      { ...defaultDeps(), io: { ...io, acquireSessionLease } },
+    );
+    onTestFinished(() => child.dispose());
+    expect(readdirSync(directory)).toEqual([`.${manager.getSessionId()}.subagents-lease`]);
+    expect(() => acquireSessionLease(manager.getSessionFile()!, manager.getSessionId())).toThrow(/already held/);
   });
 
   it("captures stable identity before extension binding", async () => {
