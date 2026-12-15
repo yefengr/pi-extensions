@@ -15,6 +15,7 @@ vi.mock("#src/lifecycle/create-subagent-session", async () => {
 
 import subagentsExtension from "#src/index";
 import { createSubagentSession } from "#src/lifecycle/create-subagent-session";
+import { SubagentManager } from "#src/lifecycle/subagent-manager";
 import { createMockSession, createSubagentSessionStub, toSubagentSession } from "./helpers/mock-session";
 
 function makePi() {
@@ -88,6 +89,22 @@ describe("print mode background notifications", () => {
     vi.useRealTimers();
     if (isolatedAgentDir) rmSync(isolatedAgentDir, { recursive: true, force: true });
     isolatedAgentDir = undefined;
+  });
+
+  it("keeps Esc wired for later work in the same turn after an explicit background stop", async () => {
+    isolatedAgentDir = mkdtempSync(join(tmpdir(), "subagents-print-mode-"));
+    vi.stubEnv("PI_CODING_AGENT_DIR", isolatedAgentDir);
+    const { pi, handlers, eventHandlers } = makePi();
+    const abortAll = vi.spyOn(SubagentManager.prototype, "abortAll");
+    subagentsExtension(pi);
+    const parent = new AbortController();
+    await handlers.get("turn_start")({}, { ...makeHeadlessCtx(), signal: parent.signal });
+    eventHandlers.get("pi:background:stop")({});
+    expect(abortAll).toHaveBeenCalledOnce();
+    abortAll.mockClear();
+    parent.abort();
+    expect(abortAll).toHaveBeenCalledOnce();
+    await handlers.get("session_shutdown")({}, makeHeadlessCtx());
   });
 
   it.each([false, true])("persists completion and drops withheld nudges only on explicit stop (%s)", async stop => {

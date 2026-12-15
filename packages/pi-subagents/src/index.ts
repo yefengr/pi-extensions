@@ -235,9 +235,9 @@ export default function (pi: ExtensionAPI) {
   const interrupt = new InterruptHandler(manager, () => settings.abortAllOnInterrupt);
   pi.on("turn_start", (_event, ctx) => interrupt.handleTurnStart(ctx));
   const unsubscribeStop = pi.events.on("pi:background:stop", () => {
-    // Queued cancellation notifies synchronously. Disarm the subsequent parent interrupt first.
+    // Silence queued completions before abortAll fires them synchronously. The parent
+    // may keep running and start more work that should still follow its Esc policy.
     notifications.silenceCurrent(manager.backgroundInvocations);
-    interrupt.handleTurnStart({ signal: undefined });
     manager.abortAll();
   });
 
