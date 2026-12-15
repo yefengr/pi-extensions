@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.6.0
+
+- Report background activity through `pi:background:state` until running and queued work has actually settled.
+- Support `pi:background:stop` for the current session. Suppress pending and late completion prompts for stopped work while preserving results and the Esc policy for later work in the same turn.
+
 ## 0.5.2
 
 - Fix `ENOENT` on first subagent startup with Pi SDK 1.10.0 by creating the session directory before taking the exclusive lease. Cold resume still requires the original directory and transcript.
