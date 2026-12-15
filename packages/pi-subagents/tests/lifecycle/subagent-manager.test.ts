@@ -26,6 +26,7 @@ function createManager(overrides?: {
   createSubagentSession?: SessionFactory;
   observer?: Partial<SubagentManagerObserver>;
   getMaxConcurrent?: () => number;
+  onBackgroundChange?: (active: boolean) => void;
   getRunConfig?: () => RunConfig;
   getRetentionPolicy?: () => { consumedSessionRetentionMinutes: number; unconsumedSessionRetentionMinutes: number };
   baseCwd?: string;
@@ -48,6 +49,7 @@ function createManager(overrides?: {
     baseCwd: overrides?.baseCwd ?? "/repo",
     getRunConfig: overrides?.getRunConfig,
     getRetentionPolicy: overrides?.getRetentionPolicy,
+    onBackgroundChange: overrides?.onBackgroundChange,
   });
   return { manager: mgr, createSubagentSession, limiter };
 }
@@ -106,6 +108,56 @@ function seedNotificationScenario() {
   return { manager, record, notifications, sendMessage };
 }
 
+describe("session background stop", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it.each(["preparation", "turn loop"])("keeps %s active past abort grace and silences only stopped invocations", async stage => {
+    vi.useFakeTimers();
+    const changes: boolean[] = [];
+    const send = vi.fn();
+    const notifications = new NotificationManager(send);
+    const gate = Promise.withResolvers<void>();
+    const child = Object.assign(createSubagentSessionStub(), { abort: vi.fn() });
+    if (stage === "turn loop") child.runTurnLoop.mockImplementationOnce(() => gate.promise);
+    const factory = vi.fn(async () => {
+      if (stage === "preparation") await gate.promise;
+      return toSubagentSession(child);
+    });
+    const { manager } = createManager({ createSubagentSession: factory, getMaxConcurrent: () => 1,
+      onBackgroundChange: active => changes.push(active),
+      getRunConfig: () => ({ maxTurns: 30, wrapUpTurns: 2, maxDurationSeconds: 1800, maxQueueWaitSeconds: 60, abortGraceSeconds: 1 }),
+      observer: { onSubagentCompleted: record => notifications.sendCompletion(record),
+        onSubagentResumed: record => notifications.sendCompletion(record) },
+    });
+    try {
+      const first = manager.getRecord(spawnBg(manager))!;
+      const queued = manager.getRecord(spawnBg(manager))!;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(manager.backgroundInvocations.size).toBe(2);
+      notifications.silenceCurrent(manager.backgroundInvocations);
+      expect(manager.abortAll()).toBe(2);
+      expect(queued.outcome).toBe("cancelled");
+      expect(changes).toEqual([true]);
+      await vi.advanceTimersByTimeAsync(1100);
+      await first.promise;
+      expect(first.outcome).toBe("cancelled");
+      expect(factory).toHaveBeenCalledTimes(1);
+      expect(changes).toEqual([true]);
+      gate.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(changes).toEqual([true, false]);
+      expect(send).not.toHaveBeenCalled();
+      if (stage === "turn loop") {
+        await manager.resume(first.id, "again", { kind: "resume", source: "tool", toolCallId: "again" },
+          undefined, undefined, { runInBackground: true });
+        await first.promise;
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(changes).toEqual([true, false, true, false]);
+      }
+    } finally { gate.resolve(); await manager.dispose(); }
+  });
+});
+
 describe("SubagentManager — background resume admission", () => {
   let manager: SubagentManager;
   let release: (() => void) | undefined;
@@ -146,7 +198,9 @@ describe("SubagentManager — background resume admission", () => {
     });
     const signal = new AbortController();
     const identity = { id: first.id, session: first.sessionId, file: first.outputFile, tools: first.toolUses };
+    expect(manager.backgroundInvocations.size).toBe(0);
     const admitted = manager.resume(first.id, "one", invocation, { maxTurns: 4 }, signal.signal, background);
+    expect(manager.backgroundInvocations.has(first)).toBe(true);
     expect(first.phase).toBe("queued");
     expect(first.invocationIndex).toBe(2);
     expect(first.invocationToolUses).toBe(0);
@@ -162,6 +216,8 @@ describe("SubagentManager — background resume admission", () => {
     expect(first.phase).toBe("queued");
     release!();
     await manager.waitForAll();
+    await Promise.all([first.promise, second.promise]);
+    expect(manager.backgroundInvocations.size).toBe(0);
     expect(order).toEqual(["one", "two"]);
     expect({ id: first.id, session: first.sessionId, file: first.outputFile, tools: first.toolUses }).toEqual(identity);
     expect(first.isBackground).toBe(true);

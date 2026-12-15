@@ -207,8 +207,10 @@ The widget shows queued agents as a collapsed count.
 
 Foreground agents bypass the queue — they block the parent anyway.
 
-Stopping a still-queued agent produces the same completion notification a running agent's stop does.
+Stopping an individual queued agent produces the same completion notification a running agent's stop does.
 Because that agent never started, the notification says so and offers no result to collect.
+
+A host can stop the whole session through `pi.events.emit("pi:background:stop", {})`. Unlike a normal interrupt, this explicitly cancels all running and queued agents regardless of `abortAllOnInterrupt`. It suppresses pending and late completion nudges for those invocations without deleting results or lifecycle records. Subsequent invocations, including resumes, notify normally. The extension emits `pi:background:state` with `{ source: "pi-subagents", active: boolean }` when background activity changes. Queued work counts as active; cancellation alone does not signal idle while preparation or a turn loop is still running.
 
 ## Child session lifecycle
 
