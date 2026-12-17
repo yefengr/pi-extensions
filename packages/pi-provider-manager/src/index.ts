@@ -8,7 +8,7 @@ import { manageGroups } from "./group-ui.ts";
 import { isNativeOAuthModel, isRouteModel, safeRouteLabel } from "./groups.ts";
 import { getModelsJsonPath, getProviderManagerConfigPath } from "./paths.ts";
 import { isInsecureRemoteUrl, loadProviderConfig } from "./storage.ts";
-import { credentialId, NATIVE_OAUTH_KIND, type ModelRoute, type ProviderGroup, type ProviderManagerConfig } from "./types.ts";
+import { NATIVE_OAUTH_KIND, type ModelRoute, type ProviderGroup, type ProviderManagerConfig } from "./types.ts";
 import { manageProviders, notifyError } from "./ui.ts";
 
 function apiCatalogOf(registry: ExtensionContext["modelRegistry"]) {
@@ -54,10 +54,12 @@ export default async function providerManagerExtension(pi: ExtensionAPI,managed?
       await runtime.ensureSelection(ctx);
       if (startupError) throw startupError;
       const config = await loadProviderConfig(configPath);
-      if(initial)checkRevision(config,initial.revision,getAgentDir());
-      selection.restore(ctx, initial?.groupId??config.activeGroupId);
-      initial=undefined;
-      await runtime.select(ctx, selection.groupId, sessionCatalog(ctx), undefined, true);
+      const startup = initial;
+      if (startup) checkRevision(config, startup.revision, getAgentDir());
+      selection.restore(ctx, startup?.groupId ?? config.activeGroupId);
+      initial = undefined;
+      await runtime.select(ctx, selection.groupId, sessionCatalog(ctx),
+        startup ? (latest) => checkRevision(latest, startup.revision, getAgentDir()) : undefined, true);
       if (selection.groupId === null) ctx.ui.notify(managed ? "当前会话未选择分组。" : "当前会话未选择分组，请用 /provider 选择。", "info");
     } catch (error) {
       runtime.block(error instanceof Error ? error.message : "会话分组恢复失败，请重新选择分组。");
@@ -65,8 +67,9 @@ export default async function providerManagerExtension(pi: ExtensionAPI,managed?
       throw error;
     }
   }
-  pi.on("session_shutdown", async () => {
+  pi.on("session_shutdown", async (event, ctx) => {
     runtime.block();
+    if (event.reason === "reload") runtime.releaseProviders(ctx);
     selection.release();
     await credentials.settle();
   });
@@ -74,6 +77,7 @@ export default async function providerManagerExtension(pi: ExtensionAPI,managed?
     try { await restore(ctx); } catch (error) { notifyError(ctx, error); }
   });
   pi.on("session_start", async (_event, ctx) => {
+    runtime.removeInheritedLines(ctx);
     bridge?.bind(ctx);
     if (managed) {
       // 子代理创建独立 SDK 运行时。只在当前 registry 上提供同源工厂，不共享控制器或凭据。
@@ -82,20 +86,8 @@ export default async function providerManagerExtension(pi: ExtensionAPI,managed?
         value: (child: ExtensionAPI) => providerManagerExtension(child, { ready() {} }),
       });
     }
-    async function available() {
-      const config = await runtime.currentConfig();
-      const group = config.groups?.find((item) => item.id === selection.groupId);
-      const saved = await credentials.savedTypes();
-      const ids = new Set<string>();
-      for (const route of group?.routes ?? []) {
-        const codex = route.kind === NATIVE_OAUTH_KIND;
-        const id = codex ? group?.codexAccountId : route.providerId;
-        if (id && saved.get(credentialId(id)) === (codex ? 'oauth' : 'api_key')) ids.add(route.modelId);
-      }
-      return ids;
-    }
     managed?.ready({
-      available,
+      available: async () => runtime.available(ctx, await runtime.currentConfig()),
       async select(s){
         await runtime.select(ctx,s.groupId,sessionCatalog(ctx),c=>{checkRevision(c,s.revision,getAgentDir());if(!c.groups?.some(g=>g.id===s.groupId&&g.routes.length))throw new Error('分组不可用')});
         selection.select(ctx,s.groupId);
@@ -105,24 +97,29 @@ export default async function providerManagerExtension(pi: ExtensionAPI,managed?
           if (model) await pi.setModel(model);
         }
       },
-      async binding(){
-        const groupId=selection.groupId;
-        try{
-          const config=await runtime.currentConfig();const g=config.groups?.find(g=>g.id===groupId);
-          const r=ctx.model?.provider==='pm'?g?.routes.find(x=>x.modelId===ctx.model?.id):undefined;
-          const imageAccount=config.codexAccounts.find(a=>a.id===g?.codexAccountId)?.name;
-          const missing = ctx.model?.provider === 'pm' && (!r || !(await available()).has(ctx.model.id));
-          return {groupId,groupName:g?.name,stale:!!groupId&&!g||missing,imageAccount,channel:r?.kind==='native-oauth'?imageAccount:config.providers.find(p=>p.id===r?.providerId)?.name};
-        }catch{return {groupId,stale:true}}
-      }
+      async binding() {
+        const groupId = selection.groupId;
+        try {
+          const config = await runtime.currentConfig();
+          const group = config.groups?.find((g) => g.id === groupId);
+          const model = ctx.model;
+          const route = model?.provider === 'pm' ? group?.routes.find((r) => r.modelId === model.id) : undefined;
+          const account = (id?: string) => config.codexAccounts.find((a) => a.id === id)?.name;
+          const channel = route?.kind === NATIVE_OAUTH_KIND ? account(route.accountId)
+            : config.providers.find((p) => p.id === route?.providerId)?.name;
+          const missing = model?.provider === 'pm' && (!route || !(await runtime.available(ctx, config)).has(model.id));
+          return { groupId, groupName: group?.name, stale: !!groupId && !group || missing,
+            imageAccount: account(group?.imageAccountId), channel };
+        } catch { return { groupId, stale: true }; }
+      },
     });
     try { await restore(ctx); } catch (error) { notifyError(ctx, error); }
     runtime.updateStatus(ctx);
   });
   pi.on("tool_call", async ({ toolName }, ctx) => {
-    if (toolName !== "image_gen" || !bridge) return;
+    if (toolName !== "image_gen") return;
     const account = await runtime.accountForRequest().catch(() => undefined);
-    if (!account || !bridge.isIntact(ctx.modelRegistry) || !await credentials.checkCodex(account)) {
+    if (!account || !bridge?.isIntact(ctx.modelRegistry) || !await credentials.checkCodex(account).catch(() => undefined)) {
       return { block: true, reason: "当前分组没有可用的 Codex 生图授权，请检查绑定的账号及其授权状态。" };
     }
   });
@@ -153,10 +150,10 @@ export default async function providerManagerExtension(pi: ExtensionAPI,managed?
   });
 }
 
-function channelLabel(config: ProviderManagerConfig, route: ModelRoute, group: ProviderGroup | undefined, keys: string[]): string {
+function channelLabel(config: ProviderManagerConfig, route: ModelRoute, keys: string[]): string {
   if (route.kind === NATIVE_OAUTH_KIND) {
-    const name = config.codexAccounts.find(({ id }) => id === group?.codexAccountId)?.name;
-    return name ? `Codex 订阅 · ${safeRouteLabel(config, name)}` : "Codex 订阅";
+    const name = config.codexAccounts.find(({ id }) => id === route.accountId)?.name;
+    return name ? `Codex 订阅 · ${safeRouteLabel(config, name, keys)}` : "Codex 订阅";
   }
   const line = config.providers.find((entry) => entry.id === route.providerId)!;
   return `API Key · ${safeRouteLabel(config, route.provider, keys)} / ${safeRouteLabel(config, line.name, keys)}`;
@@ -169,7 +166,7 @@ function channelChanges(config: ProviderManagerConfig, target: ProviderGroup, gr
     const previous = before.get(route.modelId);
     // 同为订阅时切换账号是切分组的常规操作，只有渠道类型变化才二次确认。
     if (!previous || (previous.kind === route.kind && previous.provider === route.provider)) return [];
-    return [`pm/${safeRouteLabel(config, route.modelId)}：${channelLabel(config, previous, group, keys)} → ${channelLabel(config, route, target, keys)}`];
+    return [`pm/${safeRouteLabel(config, route.modelId)}：${channelLabel(config, previous, keys)} → ${channelLabel(config, route, keys)}`];
   });
 }
 
@@ -179,9 +176,14 @@ async function switchSnapshot(config: ProviderManagerConfig, targetId: string, g
     route.kind === NATIVE_OAUTH_KIND ? [] : [route.providerId])));
   // 凭据只比较或用于遮蔽文案，不写入预览与会话。
   const keys = await Promise.all([...lineIds].map((id) => credentials.apiKey(id)));
-  const accounts = new Set(groups.map((group) => group?.codexAccountId));
-  return { stamp: JSON.stringify([groups, config.providers.filter(({ id }) => lineIds.has(id)),
-    config.codexAccounts.filter(({ id }) => accounts.has(id)), keys]), keys: keys.filter((key): key is string => !!key) };
+  const accounts = new Set(groups.flatMap((group) => group ? [group.imageAccountId, ...chatAccounts(group)] : []));
+  const identities = config.codexAccounts.filter(({ id }) => accounts.has(id)).map((account) => [account, credentials.codexIdentity(account.id)]);
+  return { stamp: JSON.stringify([groups, config.providers.filter(({ id }) => lineIds.has(id)), identities, keys]),
+    keys: keys.filter((key): key is string => !!key) };
+}
+
+function chatAccounts(group: ProviderGroup) {
+  return new Set(group.routes.flatMap((route) => route.kind === NATIVE_OAUTH_KIND ? [route.accountId] : []));
 }
 
 async function switchGroup(ctx: ExtensionContext, config: ProviderManagerConfig, groupId: string | null, credentials: PMCredentials,
@@ -193,10 +195,12 @@ async function switchGroup(ctx: ExtensionContext, config: ProviderManagerConfig,
     return;
   }
   const labels = groups.map((group, index) => {
-    const account = config.codexAccounts.find(({ id }) => id === group.codexAccountId);
-    const source = !account ? "API Key" : group.routes.some((route) => route.kind === NATIVE_OAUTH_KIND)
-      ? `Codex · ${safeRouteLabel(config, account.name)}` : `API Key · 生图：${safeRouteLabel(config, account.name)}`;
-    return [`${index + 1}. ${safeRouteLabel(config, group.name)}`, source, `${group.routes.length} 个模型`,
+    const chat = chatAccounts(group);
+    const names = config.codexAccounts.filter(({ id }) => chat.has(id)).map(({ name }) => safeRouteLabel(config, name));
+    const image = config.codexAccounts.find(({ id }) => id === group.imageAccountId);
+    return [`${index + 1}. ${safeRouteLabel(config, group.name)}`, names.length && `Codex · ${names.join("、")}`,
+      group.routes.some((route) => route.kind !== NATIVE_OAUTH_KIND) && "API Key",
+      image && `生图：${safeRouteLabel(config, image.name)}`, `${group.routes.length} 个模型`,
       group.id === groupId && "当前会话", group.id === config.activeGroupId && "新会话默认"].filter(Boolean).join(" · ");
   });
   const choice = await ctx.ui.select("选择当前会话分组", labels);

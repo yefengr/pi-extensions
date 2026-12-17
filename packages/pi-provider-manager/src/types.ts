@@ -1,4 +1,5 @@
-export const PROVIDER_MANAGER_VERSION = 3 as const;
+export const PROVIDER_MANAGER_VERSION = 4 as const;
+export type QuotaTemplate = "deepseek" | "sub2api";
 export const credentialId = (id: string) => `pm-${id}`;
 // PM 的 Key 是字面量，不能被 Pi 解释成环境变量或命令。
 export const literalApiKey = (key: string) => key.replaceAll("$", () => "$$").replace(/^!/, () => "$!");
@@ -22,6 +23,7 @@ export interface ManagedProvider extends Record<string, unknown> {
   baseUrl: string;
   /** 可选覆盖；分组按模型 API 校验该认证模式。 */
   auth?: ProviderAuthMode;
+  quotaTemplate?: QuotaTemplate;
 }
 
 const PROVIDER_TYPE_PATTERN = /^[a-z0-9][a-z0-9_-]*$/i;
@@ -41,6 +43,7 @@ export interface NativeOAuthModelRoute {
   kind: typeof NATIVE_OAUTH_KIND;
   provider: typeof NATIVE_OAUTH_PROVIDER;
   modelId: string;
+  accountId: string;
 }
 
 export type ModelRoute = ApiKeyModelRoute | NativeOAuthModelRoute;
@@ -53,7 +56,7 @@ export interface CodexAccount {
 export interface ProviderGroup {
   id: string;
   name: string;
-  codexAccountId?: string;
+  imageAccountId?: string;
   routes: ModelRoute[];
 }
 

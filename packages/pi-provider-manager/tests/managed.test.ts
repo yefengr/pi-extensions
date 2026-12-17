@@ -26,8 +26,8 @@ test('空配置、并发写入和凭据隔离', async (t) => {
   const groupId = grouped.groups[0]!.id;
   await assert.rejects(updateProviders(dir, grouped.revision, { kind: 'default_group', id: groupId }));
   const modelId = grouped.catalog.find(item => item.provider === 'openai')!.modelId;
-  const routed = await updateProviders(dir, grouped.revision, { kind: 'set_route', id: groupId,
-    provider: 'openai', modelId, providerId: keyChange.id });
+  const routed = await updateProviders(dir, grouped.revision, { kind: 'add_routes', id: groupId,
+    provider: 'openai', modelIds: [modelId], providerId: keyChange.id });
   let checks = 0;
   await assert.rejects(updateProviders(dir, routed.revision, { ...keyChange, apiKey: 'not-committed' },
     () => [{ groupId, modelId, running: ++checks > 1 }]), /线路使用中/);

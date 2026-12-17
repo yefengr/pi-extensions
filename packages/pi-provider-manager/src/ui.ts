@@ -19,11 +19,12 @@ function credentialLabel(line: ProviderLine, saved: ReadonlyMap<string, string>)
 
 function providerDetails(config: ProviderManagerConfig, line: ProviderLine, status: string) {
   const uses = references(config, line);
-  const names = uses.map(({ group }) => safeRouteLabel(config, group.name) || "（未命名分组）").join("、");
+  const groupNames = (entries: typeof uses) => entries.map(({ group }) => safeRouteLabel(config, group.name) || "（未命名分组）").join("、");
+  const names = groupNames(uses);
   const api = "provider" in line;
   const info = api
     ? [`接口类型  ${line.provider}`, `Base URL  ${displayBaseUrl(line.baseUrl)}`, `API Key   ${status}`]
-    : [`授权状态  ${status}`, `订阅模型  ${new Set(uses.flatMap(({ models }) => models)).size} 个`, `生图绑定  ${names || "未绑定"}`];
+    : [`授权状态  ${status}`, `订阅模型  ${new Set(uses.flatMap(({ models }) => models)).size} 个`, `生图绑定  ${groupNames(uses.filter(({ image }) => image)) || "未绑定"}`];
   info.push(`关联分组  ${api ? names || "未使用" : `${uses.length} 个`}`);
   return {
     title: `${api ? "API 供应商" : "Codex 订阅账号"} · ${safeRouteLabel(config, line.name)}`,
@@ -68,8 +69,8 @@ export async function manageProviders(ctx: ExtensionContext, config: ProviderMan
         await selectGroupItem(ctx, {
           title: action === "delete" ? "无法删除 · 以下分组仍在使用" : `关联分组及模型 · ${visible(line.name)}`,
           subtitle: "请用 /provider group 调整分组。", formatError,
-          items: screen.uses.flatMap(({ group, models }) => {
-            const entries = "provider" in line ? models : [...models, "生图绑定"];
+          items: screen.uses.flatMap(({ group, image, models }) => {
+            const entries = image ? [...models, "生图绑定"] : models;
             return entries.map((model, index) => ({ value: `${group.id}:${index}`, label: visible(group.name), description: visible(model) }));
           }),
         });

@@ -2,7 +2,7 @@ import type { AuthInteraction, AuthResult, Provider } from "@earendil-works/pi-a
 import { ModelRuntime, readStoredCredential, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { credentialId, literalApiKey, NATIVE_OAUTH_PROVIDER } from "./types.ts";
 
-const CODEX_BASE_URL = "https://chatgpt.com/backend-api";
+export const CODEX_BASE_URL = "https://chatgpt.com/backend-api";
 const API_KEY_SOURCE = "Provider Manager";
 const emptyModels = () => [];
 
@@ -85,10 +85,17 @@ export async function createCredentials(authPath: string) {
       return status?.type === "oauth" ? status : undefined;
     },
     async codexAuth(id: string, signal?: AbortSignal): Promise<AuthResult | undefined> {
-      const result = await runtime.getAuth(slot(id, "oauth"), { signal });
+      const key = slot(id, "oauth");
+      const result = await runtime.getAuth(key, { signal });
       if (result?.source !== "OAuth" || !result.auth.apiKey ||
         (result.auth.baseUrl && result.auth.baseUrl !== CODEX_BASE_URL)) return;
-      return result;
+      // Pi 传输从 access 读取账号，而续期/换号可能发生在等锁期间。只接受当前槽位的同一身份。
+      const stored = readStoredCredential(key, authPath);
+      if (stored?.type !== "oauth" || stored.access !== result.auth.apiKey || !stored.accountId) return;
+      try {
+        const claims = JSON.parse(Buffer.from(stored.access.split(".")[1]!, "base64url").toString("utf8"));
+        if (claims?.["https://api.openai.com/auth"]?.chatgpt_account_id === stored.accountId) return result;
+      } catch { /* 不把无效的令牌或解析异常带入会话。 */ }
     },
     settle: () => runtime.settleCredentialWrites(),
   };
@@ -97,26 +104,19 @@ export async function createCredentials(authPath: string) {
 export function registerCodexBridge(pi: ExtensionAPI, credentials: Awaited<ReturnType<typeof createCredentials>>,
   accountForRequest: () => Promise<string | undefined>) {
   let registry: ExtensionContext["modelRegistry"] | undefined;
-  let selectedProvider: (() => string | undefined) | undefined;
-  const isIntact = (current: ExtensionContext["modelRegistry"]) => current.getProvider(NATIVE_OAUTH_PROVIDER) === provider;
-  function assertSelection() {
-    // 显式 CLI 选模不限于菜单列表，但不能绕过 PM 的分组线路。
-    if (selectedProvider?.() === NATIVE_OAUTH_PROVIDER) throw new Error("请通过 pm/ 模型使用 Codex 订阅。");
+  function isIntact(current: ExtensionContext["modelRegistry"]) {
+    return current.getProvider(NATIVE_OAUTH_PROVIDER) === provider && !overriddenAuth(current, NATIVE_OAUTH_PROVIDER);
+  }
+  function denyChat(): never {
+    throw new Error("请通过 pm/ 模型使用 Codex 订阅。");
   }
   const provider: Provider = {
     ...credentials.builtin,
-    // 菜单使用可用模型快照；保留物理目录供 pm/ 虚拟模型派发。
+    // 生图工具按原生 provider id 取凭据。即使调用方绕过菜单，也绝不允许用生图账号聊天。
     filterModels: emptyModels, filterAllModels: emptyModels, refreshModels: undefined,
-    stream(model, transcript, options) {
-      assertSelection();
-      return credentials.builtin.stream(model, transcript, options);
-    },
-    streamSimple(model, transcript, options) {
-      assertSelection();
-      return credentials.builtin.streamSimple(model, transcript, options);
-    },
+    stream: denyChat, streamSimple: denyChat,
     auth: { apiKey: {
-      name: "当前 PM 分组的 Codex 账号",
+      name: "当前 PM 分组的 Codex 生图账号",
       async check({ credential, signal }) {
         if (credential || !registry || !isIntact(registry)) return;
         const id = await accountForRequest().catch(() => undefined);
@@ -124,18 +124,20 @@ export function registerCodexBridge(pi: ExtensionAPI, credentials: Awaited<Retur
       },
       async resolve({ credential, signal }) {
         if (credential || !registry || !isIntact(registry)) return;
-        const id = await accountForRequest();
+        const id = await accountForRequest().catch(() => undefined);
         if (!id) return;
         const result = await credentials.codexAuth(id, signal);
-        if (registry && isIntact(registry) && await accountForRequest() === id) return result;
+        if (await accountForRequest().catch(() => undefined) === id && isIntact(registry)) return result;
       },
     } },
   };
   pi.registerProvider(provider);
-  return { bind: (ctx: ExtensionContext) => {
-    registry = ctx.modelRegistry;
-    selectedProvider = () => ctx.model?.provider;
-  }, isIntact };
+  return { bind: (ctx: ExtensionContext) => { registry = ctx.modelRegistry; }, isIntact };
+}
+
+export function overriddenAuth(registry: ExtensionContext["modelRegistry"], id: string) {
+  const { source } = registry.getProviderAuthStatus(id);
+  return source === "runtime" || source === "stored";
 }
 
 export type CodexBridge = ReturnType<typeof registerCodexBridge>;

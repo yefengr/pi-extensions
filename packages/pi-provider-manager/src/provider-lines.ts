@@ -224,10 +224,10 @@ export async function editCodex(ctx: ExtensionContext, config: ProviderManagerCo
 export function references(config: ProviderManagerConfig, line: ProviderLine) {
   const api = "provider" in line;
   return (config.groups ?? []).flatMap((group) => {
-    if (!api && group.codexAccountId !== line.id) return [];
-    const models = group.routes.filter((route) => route.kind === NATIVE_OAUTH_KIND ? !api : api && route.providerId === line.id);
-    // 只有生图绑定的分组也会使用账号，不能只查聊天线路。
-    return api && !models.length ? [] : [{ group, models: models.map(({ modelId }) => modelId) }];
+    const image = !api && group.imageAccountId === line.id;
+    const models = group.routes.filter((route) => route.kind === NATIVE_OAUTH_KIND
+      ? !api && route.accountId === line.id : api && route.providerId === line.id);
+    return image || models.length ? [{ group, image, models: models.map(({ modelId }) => modelId) }] : [];
   });
 }
 

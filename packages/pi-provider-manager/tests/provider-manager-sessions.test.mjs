@@ -40,7 +40,7 @@ test("independent sessions persist selection, inherit once, restore branches and
     [credentialId(a.id)]: { type: "api_key", key: "fixture-a" }, [credentialId(b.id)]: { type: "api_key", key: keyB },
   }), { mode: 0o600 });
   await setKeys("fixture-b");
-  const config = { version: 3, providers: [a, b], codexAccounts: [], groups: [ga, gb], activeGroupId: alphaId };
+  const config = { version: 4, providers: [a, b], codexAccounts: [], groups: [ga, gb], activeGroupId: alphaId };
   const configPath = path.join(root, "provider-manager.json");
   await writeProviderConfigAtomic(configPath, config);
   const settings = SettingsManager.inMemory({ transport: "sse", retry: { enabled: false, provider: { maxRetries: 0 } } });
@@ -185,6 +185,23 @@ test("independent sessions persist selection, inherit once, restore branches and
   assert.deepEqual([resumed.session.model.provider, resumed.session.model.id], ["pm", unique.id]);
   await send(resumed, "b.example");
   await close(resumed);
+  // 当前组的模型从本地目录消失，即使另一组仍有同名入口，也不能借用。剩余有效模型仍可选。
+  const retired = createManagedProvider({ name: "Retired", provider: "retired", baseUrl: "https://retired.invalid" });
+  const invalid = { ...gb, routes: [route(model, b), { ...route(unique, retired), provider: retired.provider }] };
+  await writeProviderConfigAtomic(configPath, { ...config, providers: [...config.providers, retired],
+    groups: [{ ...ga, routes: [...ga.routes, route(unique, a)] }, invalid] });
+  const recover = await open(SessionManager.open(file), null, true);
+  assert.deepEqual([recover.session.model.provider, recover.session.model.id], ["pm", unique.id]);
+  assert.match(recover.errors.join(" "), /当前分组未配置/);
+  await send(recover, null);
+  await recover.session.setModel(recover.runtime.getModel("pm", model.id));
+  await send(recover, "b.example");
+  await close(recover);
+  await writeProviderConfigAtomic(configPath, config);
+  const previous = await open(SessionManager.open(file), unique.id);
+  await previous.session.setModel(previous.runtime.getModel("pm", unique.id));
+  await send(previous, "b.example");
+  await close(previous);
   // Open a real persisted branch without passing a model: SDK fallback must be overridden safely.
   for (const groups of [[ga], [ga, { ...gb, routes: [route(model, b)] }]]) {
     await writeProviderConfigAtomic(configPath, { ...config, groups });

@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
-import { assertUnique, restoreKey } from './provider-lines.ts';
 import { join } from 'node:path';
 import { ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { createCredentials } from './credentials.ts';
-import { isNativeOAuthModel, isRouteModel, resolveRoutes } from './groups.ts';
+import { catalogRoutes, isNativeOAuthModel, isRouteModel, resolveRoutes } from './groups.ts';
+import { assertUnique, references, restoreKey } from './provider-lines.ts';
 import {
   createManagedProvider,
   loadProviderConfig,
@@ -15,20 +15,23 @@ import {
   withProviderConfigLock,
   writeProviderConfigAtomic,
 } from './storage.ts';
-import { credentialId, type ProviderManagerConfig, type ModelRoute } from './types.ts';
+import { credentialId, NATIVE_OAUTH_KIND, NATIVE_OAUTH_PROVIDER, type ModelRoute, type ProviderGroup, type ProviderManagerConfig, type QuotaTemplate } from './types.ts';
 export type ProviderSelection = { groupId: string; revision: string };
+type RouteSource = { provider: string; providerId?: string; accountId?: string };
 export type ProviderMutation =
-  | { kind: 'add_provider'; name: string; provider: string; baseUrl: string; apiKey: string }
-  | { kind: 'edit_provider'; id: string; name: string; baseUrl: string }
+  | { kind: 'add_provider'; name: string; provider: string; baseUrl: string; apiKey: string; quotaTemplate?: QuotaTemplate }
+  | { kind: 'edit_provider'; id: string; name: string; baseUrl: string; quotaTemplate?: QuotaTemplate }
   | { kind: 'set_key'; id: string; apiKey: string }
   | { kind: 'delete_provider' | 'delete_account' | 'delete_group' | 'default_group'; id: string }
   | { kind: 'rename_account' | 'rename_group'; id: string; name: string }
   | { kind: 'add_group'; name: string; copyId?: string }
-  | { kind: 'bind_account'; id: string; accountId: string | null }
-  | { kind: 'set_route'; id: string; modelId: string; provider: string; providerId?: string; accountId?: string }
+  | { kind: 'bind_image'; id: string; accountId: string | null }
+  | ({ kind: 'set_route'; id: string; modelId: string } & RouteSource)
+  | ({ kind: 'add_routes'; id: string; modelIds: string[] } & RouteSource)
   | { kind: 'remove_route'; id: string; modelId: string };
 export type Protection = { groupId: string; modelId: string; running: boolean };
 const file = (dir: string) => join(dir, 'provider-manager.json');
+const MAX_ADD_ROUTES = 100;
 async function resources(dir: string) {
   const authPath = join(dir, 'auth.json');
   const credentials = await createCredentials(authPath);
@@ -61,11 +64,12 @@ export async function readProviders(dir: string) {
   return {
     revision: revision(config, dir),
     activeGroupId: config.activeGroupId,
-    providers: config.providers.map(({ id, name, provider, baseUrl }) => ({
+    providers: config.providers.map(({ id, name, provider, baseUrl, quotaTemplate }) => ({
       id,
       name,
       provider,
       baseUrl,
+      ...(quotaTemplate === undefined ? {} : { quotaTemplate }),
       configured: types.get(credentialId(id)) === 'api_key',
     })),
     codexAccounts: config.codexAccounts.map(({ id, name }) => ({
@@ -73,17 +77,17 @@ export async function readProviders(dir: string) {
       name,
       configured: types.get(credentialId(id)) === 'oauth',
     })),
-    groups: (config.groups ?? []).map(({ id, name, codexAccountId, routes }) => ({
+    groups: (config.groups ?? []).map(({ id, name, imageAccountId, routes }) => ({
       id,
       name,
-      codexAccountId,
-      routes: routes.map(({ provider, modelId, ...r }) => ({
+      ...(imageAccountId === undefined ? {} : { imageAccountId }),
+      routes: routes.map(({ provider, modelId, ...route }) => ({
         provider,
         modelId,
-        providerId: 'providerId' in r ? r.providerId : undefined,
+        ...(route.kind === NATIVE_OAUTH_KIND ? { accountId: route.accountId } : { providerId: route.providerId }),
       })),
     })),
-    catalog: catalog.map(({ provider, id }) => ({ provider, modelId: id })),
+    catalog: catalog.map(({ provider, id, name }) => ({ provider, modelId: id, name: name || id })),
   };
 }
 export type ProviderSnapshot = Awaited<ReturnType<typeof readProviders>>;
@@ -103,37 +107,75 @@ export async function previewProviders(dir: string, runtime: ModelRuntime, selec
   const registry = new ModelRegistry(runtime);
   const catalog = [
     ...registry.getAll().filter((m) => isRouteModel(m) && !registry.isUsingOAuth(m)),
-    ...(runtime.getProvider('openai-codex')?.getModels().filter(isNativeOAuthModel) ?? []),
+    ...(runtime.getProvider(NATIVE_OAUTH_PROVIDER)?.getModels().filter(isNativeOAuthModel) ?? []),
   ];
-  const types = new Map((await runtime.listCredentials()).map(({providerId,type}) => [providerId,type]));
-  const models = resolveRoutes(group, config, catalog)
-    .filter(({ route }) =>
-      route.kind === 'native-oauth'
-        ? group.codexAccountId && types.get(credentialId(group.codexAccountId)) === 'oauth'
-        : types.get(credentialId(route.providerId)) === 'api_key',
-    )
+  const types = new Map((await runtime.listCredentials()).map(({ providerId, type }) => [providerId, type]));
+  const models = catalogRoutes(group, config, catalog)
+    .filter(({ route }) => route.kind === NATIVE_OAUTH_KIND
+      ? types.get(credentialId(route.accountId)) === 'oauth'
+      : types.get(credentialId(route.providerId)) === 'api_key')
     .map(({ model }) => ({ ...model, provider: 'pm' }));
-  return { models, selection: {groupId:group.id, revision:revision(config,dir)} };
+  return { models, selection: { groupId: group.id, revision: revision(config, dir) } };
 }
+
+function modelRoute(source: RouteSource, modelId: string): ModelRoute {
+  const { provider, providerId, accountId } = source;
+  if (provider === NATIVE_OAUTH_PROVIDER) {
+    if (typeof accountId !== 'string' || providerId !== undefined) throw new Error('订阅路由须仅指定 Codex 账号');
+    return { kind: NATIVE_OAUTH_KIND, provider, modelId, accountId };
+  }
+  if (typeof providerId !== 'string' || accountId !== undefined) throw new Error('API 路由须仅指定供应商');
+  return { provider, modelId, providerId };
+}
+
+function addRoutes(group: ProviderGroup, source: RouteSource, modelIds: string[]) {
+  if (!Array.isArray(modelIds) || !modelIds.length || modelIds.length > MAX_ADD_ROUTES) {
+    throw new Error(`单次须添加 1–${MAX_ADD_ROUTES} 个模型`);
+  }
+  const seen = new Set(group.routes.map(({ modelId }) => modelId));
+  const routes: ModelRoute[] = [];
+  for (const modelId of modelIds) {
+    if (seen.has(modelId)) throw new Error('同一分组不能重复配置同一模型 ID，请编辑已有条目以更换渠道');
+    seen.add(modelId);
+    routes.push(modelRoute(source, modelId));
+  }
+  return routes;
+}
+
+function editRoutes(group: ProviderGroup, mutation: Extract<ProviderMutation, { kind: 'set_route' | 'add_routes' }>) {
+  if (mutation.kind === 'add_routes') {
+    const routes = addRoutes(group, mutation, mutation.modelIds);
+    group.routes.push(...routes);
+    return { ...group, routes };
+  }
+  const index = group.routes.findIndex((route) => route.modelId === mutation.modelId);
+  if (index < 0) throw new Error('模型线路不存在，请先添加模型');
+  const route = modelRoute(mutation, mutation.modelId);
+  group.routes[index] = route;
+  return { ...group, routes: [route] };
+}
+
 export async function updateProviders(
   dir: string,
   expected: string,
   m: ProviderMutation,
   protection: () => Protection[] = () => [],
 ) {
-  const { credentials, catalog } = await resources(dir);
   await withProviderConfigLock(file(dir), async () => {
     const c = await loadProviderConfig(file(dir));
     checkRevision(c, expected, dir);
+    const { credentials, catalog } = await resources(dir);
     c.groups ??= [];
     const groups = c.groups;
     const group = (id: string) => requireItem(groups.find((g) => g.id === id));
     const provider = (id: string) => requireItem(c.providers.find((p) => p.id === id));
     let remove: string | undefined;
     let add: string | undefined;
+    let changedRoutes: ProviderGroup | undefined;
     // 引用关系以编辑前的配置为准，运行状态在锁内、提交前读取。
     const affected = new Set(groups.filter((g) => 'id' in m &&
-      (g.id === m.id || g.codexAccountId === m.id || g.routes.some((r) => !r.kind && r.providerId === m.id))
+      (g.id === m.id || g.imageAccountId === m.id || g.routes.some((r) =>
+        (r.kind === NATIVE_OAUTH_KIND ? r.accountId : r.providerId) === m.id))
     ).map((g) => g.id));
     function checkCommit() {
       for (const p of protection()) {
@@ -145,27 +187,30 @@ export async function updateProviders(
     switch (m.kind) {
       case 'add_provider': {
         if (!catalog.some((x) => x.provider === m.provider && isRouteModel(x))) throw new Error('类型不可用');
-        const p = createManagedProvider({ name: m.name, provider: m.provider, baseUrl: m.baseUrl });
+        const p = createManagedProvider(m);
         add = p.id;
         c.providers.push(p);
         break;
       }
-      case 'edit_provider':
-        Object.assign(provider(m.id), { name: normalizeName(m.name), baseUrl: normalizeBaseUrl(m.baseUrl) });
+      case 'edit_provider': {
+        const p = provider(m.id);
+        Object.assign(p, { name: normalizeName(m.name), baseUrl: normalizeBaseUrl(m.baseUrl) });
+        if (m.quotaTemplate === undefined) delete p.quotaTemplate;
+        else p.quotaTemplate = m.quotaTemplate;
         break;
+      }
       case 'set_key':
         provider(m.id);
         break;
       case 'delete_provider':
-        provider(m.id);
-        c.providers = c.providers.filter((p) => p.id !== m.id);
+      case 'delete_account': {
+        const line = m.kind === 'delete_provider' ? provider(m.id) : requireItem(c.codexAccounts.find((a) => a.id === m.id));
+        if (references(c, line).length) throw new Error('不能删除，请先解除关联分组的聊天线路或生图绑定');
+        if (m.kind === 'delete_provider') c.providers = c.providers.filter((p) => p.id !== m.id);
+        else c.codexAccounts = c.codexAccounts.filter((a) => a.id !== m.id);
         remove = m.id;
         break;
-      case 'delete_account':
-        requireItem(c.codexAccounts.find((a) => a.id === m.id));
-        c.codexAccounts = c.codexAccounts.filter((a) => a.id !== m.id);
-        remove = m.id;
-        break;
+      }
       case 'rename_account':
         requireItem(c.codexAccounts.find((a) => a.id === m.id)).name = normalizeName(m.name);
         break;
@@ -186,29 +231,27 @@ export async function updateProviders(
         group(m.id);
         c.groups = groups.filter((g) => g.id !== m.id);
         break;
-      case 'bind_account':
-        if (m.accountId) group(m.id).codexAccountId = m.accountId;
-        else delete group(m.id).codexAccountId;
+      case 'bind_image':
+        if (m.accountId === null) delete group(m.id).imageAccountId;
+        else {
+          if (typeof m.accountId !== 'string') throw new Error('生图绑定须指定 Codex 账号');
+          group(m.id).imageAccountId = m.accountId;
+        }
         break;
       case 'remove_route': {
         const g = group(m.id);
         g.routes = g.routes.filter((r) => r.modelId !== m.modelId);
         break;
       }
-      case 'set_route': {
-        const g = group(m.id);
-        const route: ModelRoute =
-          m.provider === 'openai-codex'
-            ? { kind: 'native-oauth', provider: m.provider, modelId: m.modelId }
-            : { provider: m.provider, modelId: m.modelId, providerId: requireItem(m.providerId) };
-        if (m.accountId) g.codexAccountId = m.accountId;
-        g.routes = [...g.routes.filter((r) => r.modelId !== m.modelId), route];
-        validateProviderConfig(c);
-        resolveRoutes(g, c, catalog);
+      case 'set_route':
+      case 'add_routes':
+        changedRoutes = editRoutes(group(m.id), m);
         break;
-      }
+      default:
+        throw new Error('不支持的供应商配置操作');
     }
     validateProviderConfig(c);
+    if (changedRoutes) resolveRoutes(changedRoutes, c, catalog);
     if (m.kind === 'set_key' || m.kind === 'add_provider') {
       const id = m.kind === 'set_key' ? m.id : requireItem(add);
       const key = normalizeApiKey(m.apiKey);

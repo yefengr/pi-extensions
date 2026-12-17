@@ -74,16 +74,16 @@ test("Pi resolves pm before CLI selection and switches a stable model without pr
   await writeFile(authPath, JSON.stringify({
     ...Object.fromEntries([[a, "test-a"], [b, "$test-b"], [claudeLine, "test-claude"], [dsLine, "test-ds"]]
       .map(([line, key]) => [credentialId(line.id), { type: "api_key", key: literalApiKey(key) }])),
-    [credentialId(codex.id)]: { type: "oauth", access, refresh: "fake-refresh", expires: Date.now() + 3600_000 },
+    [credentialId(codex.id)]: { type: "oauth", accountId: "fixture-account", access, refresh: "fake-refresh", expires: Date.now() + 3600_000 },
   }), { mode: 0o600 });
   const route = (model, line) => ({ provider: model.provider, modelId: model.id, providerId: line.id });
   const daily = { id: randomUUID(), name: "Daily", routes: [route(native[0], a), route(native[1], b), route(anthropic, claudeLine), route(completions, dsLine)] };
   const backup = { id: randomUUID(), name: "Backup", routes: [route(native[0], b), route(native[1], b)] };
   const incomplete = { id: randomUUID(), name: "Incomplete", routes: [route(native[1], b)] };
-  const subscription = { id: randomUUID(), name: "Subscription", codexAccountId: codex.id, routes: [
-    { kind: "native-oauth", provider: "openai-codex", modelId: sharedModel.id }, route(completions, dsLine),
+  const subscription = { id: randomUUID(), name: "Subscription", imageAccountId: codex.id, routes: [
+    { kind: "native-oauth", provider: "openai-codex", modelId: sharedModel.id, accountId: codex.id }, route(completions, dsLine),
   ] };
-  const config = { version: 3, providers: [a, b, claudeLine, dsLine], codexAccounts: [codex], groups: [daily, backup, incomplete, subscription], activeGroupId: daily.id };
+  const config = { version: 4, providers: [a, b, claudeLine, dsLine], codexAccounts: [codex], groups: [daily, backup, incomplete, subscription], activeGroupId: daily.id };
   await writeProviderConfigAtomic(configPath, config);
   const settings = { retry: { enabled: false, provider: { maxRetries: 0 } }, transport: "sse" };
   const settingsManager = SettingsManager.inMemory(settings);
@@ -189,7 +189,11 @@ test("Pi resolves pm before CLI selection and switches a stable model without pr
       await send(expected);
       const assets = sessionManager.getSessionFile().replace(/\.jsonl$/, "");
       await mkdir(path.join(assets, "tasks"), { recursive: true });
-      const id = service.spawn("group-probe", "local subagent fixture", { foreground: true, maxTurns: 1, maxDurationSeconds: 8 });
+      // 经服务直接启动时没有父模型工具轮；补发同一启动事件，让真实子代理组件接管并释放刷新计时器。
+      const prompt = "local subagent fixture";
+      await session.extensionRunner.emit({ type: "tool_execution_start", toolCallId: randomUUID(),
+        toolName: "subagent", args: { subagent_type: "group-probe", prompt } });
+      const id = service.spawn("group-probe", prompt, { foreground: true, maxTurns: 1, maxDurationSeconds: 8 });
       await service.waitForAll();
       const record = service.getRecord(id);
       assert.deepEqual(calls.splice(0), [expected], record?.error ?? "no child request");
@@ -198,7 +202,10 @@ test("Pi resolves pm before CLI selection and switches a stable model without pr
       const response = entries.findLast((entry) => entry.type === "message" && entry.message.role === "assistant")?.message;
       assert.ok(response);
       if (line) expectReadableError(response, native[0].id, group, line);
-      else assert.deepEqual([response.provider, response.api], ["openai-codex", "openai-codex-responses"]);
+      else {
+        assert.match(response.provider, /^pm-line-/);
+        assert.equal(response.api, "openai-codex-responses");
+      }
     }
     await spawn(toA, "Daily", "A");
     groupChoice = "Backup";

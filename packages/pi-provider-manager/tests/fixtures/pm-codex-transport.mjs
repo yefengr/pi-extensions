@@ -33,16 +33,17 @@ export function offline() {
   const login = { user: null };
   const deny = () => { unexpected.push('network'); throw new Error('offline only'); };
   net.Socket.prototype.connect = deny;
-  const sockets = [], frames = [], history = new Map();
+  const sockets = [], frames = [], history = new Map(), models = new Map();
   function record(headers, packet, kind) {
     const marker = JSON.stringify(kind === 'image' ? packet.prompt : packet.input).match(/POC_\d+/g)?.at(-1);
     assert.ok(marker, 'Unattributed request');
     const account = headers.get('chatgpt-account-id');
-    assert.match(account, /^fixture-[AB]$/);
+    assert.match(account, /^fixture-[ABC]$/);
     const id = account.slice(-1);
     const version = [1, 2, 3, 4].find(n => headers.get('authorization') === `Bearer ${credential(id, n).access}`);
     assert.ok(version, 'Credential did not match account');
     packets.push({ marker, kind, id, version });
+    if (kind === 'chat') models.set(marker, packet.model);
     return id;
   }
   globalThis.WebSocket = class extends EventTarget {
@@ -94,7 +95,7 @@ export function offline() {
           return Response.json({ access_token: fresh.access, refresh_token: fresh.refresh, expires_in: 3600 });
         }
         assert.equal(form.get('grant_type'), 'refresh_token');
-        const match = /^fixture-([AB])-(\d+)$/.exec(form.get('refresh_token'));
+        const match = /^fixture-([ABC])-(\d+)$/.exec(form.get('refresh_token'));
         assert.ok(match, 'Unexpected refresh input');
         const [, id, version] = match;
         refreshes.push(`${id}${version}`);
@@ -118,5 +119,5 @@ export function offline() {
       throw error;
     }
   };
-  return { packets, refreshes, unexpected, rejected, login, logins, sockets, frames, get overlap() { return overlap; } };
+  return { packets, models, refreshes, unexpected, rejected, login, logins, sockets, frames, get overlap() { return overlap; } };
 }
