@@ -61,13 +61,13 @@ test('production PM: scoped OAuth requests, picture-only binding and hidden nati
   const catalog = new Set(probe.getModels(codex).map(({ id }) => id));
   const model = probe.getModels('openai').find(({ id, api }) => api === 'openai-responses' && catalog.has(id));
   assert.ok(model);
-  const subscription = { kind: 'native-oauth', provider: codex, modelId: model.id };
+  const subscription = ({ id }) => ({ kind: 'native-oauth', provider: codex, modelId: model.id, accountId: id });
   const api = { provider: 'openai', modelId: model.id, providerId: line.id };
-  const ga = { id: randomUUID(), name: 'Group-A', codexAccountId: A.id, routes: [subscription] };
-  const gb = { id: randomUUID(), name: 'Group-B', codexAccountId: B.id, routes: [subscription] };
-  const images = { id: randomUUID(), name: 'Images only', codexAccountId: B.id, routes: [api] };
+  const ga = { id: randomUUID(), name: 'Group-A', imageAccountId: A.id, routes: [subscription(A)] };
+  const gb = { id: randomUUID(), name: 'Group-B', imageAccountId: B.id, routes: [subscription(B)] };
+  const images = { id: randomUUID(), name: 'Images only', imageAccountId: B.id, routes: [api] };
   const pure = { id: randomUUID(), name: 'API only', routes: [api] };
-  await json(configPath, { version: 3, providers: [line], codexAccounts: [A, B], groups: [ga, gb, images, pure], activeGroupId: ga.id });
+  await json(configPath, { version: 4, providers: [line], codexAccounts: [A, B], groups: [ga, gb, images, pure], activeGroupId: ga.id });
   const original = await readFile(configPath, 'utf8');
   const enter = '\r', esc = '\x1b', down = '\x1b[B', up = '\x1b[A';
   const paste = text => `\x1b[200~${text}\x1b[201~`;
@@ -151,7 +151,10 @@ test('production PM: scoped OAuth requests, picture-only binding and hidden nati
       assert.ok(tool, `inactive ${toolName}`);
       const params = toolName === 'image_gen' ? { prompt: marker } : { subagent_type: 'general-purpose',
         prompt: marker, description: 'offline fixture', model: `pm/${model.id}`, max_turns: 3, wrap_up_turns: 0, max_duration_seconds: 10, ...extra };
-      result = await tool.execute(`fixture_${randomUUID()}`, params, new AbortController().signal, () => {});
+      // 直接执行工具时补齐 SDK 的启动通知，否则子代理组件拿不到 UI，无法在空闲时停止刷新。
+      const toolCallId = `fixture_${randomUUID()}`;
+      await s.session.extensionRunner.emit({ type: 'tool_execution_start', toolCallId, toolName, args: params });
+      result = await tool.execute(toolCallId, params, new AbortController().signal, () => {});
     } else {
       await s.session.prompt(marker);
       result = s.session.messages.at(-1);
@@ -300,7 +303,7 @@ test('production PM: scoped OAuth requests, picture-only binding and hidden nati
   await json(configPath, withEmpty);
   const beforeGroup = await readFile(authPath, 'utf8');
   first.screens.push(screen(/管理分组/, down, down, down, down, enter), screen(/编辑分组 · Empty/, enter),
-    screen(/添加模型/, paste(model.id), enter), screen(/Codex 订阅.*选择分组账号[\s\S]*API · API fixture/, down, enter),
+    screen(/添加模型/, paste(model.id), enter), screen(/Codex 订阅.*选择模型账号[\s\S]*API · API fixture/, down, enter),
     screen(/编辑分组 · Empty[\s\S]*API · API fixture/, esc), screen(/管理分组/, esc));
   await first.session.prompt('/provider group');
   assert.deepEqual(first.errors, []);
@@ -311,11 +314,11 @@ test('production PM: scoped OAuth requests, picture-only binding and hidden nati
   await set(slot(line), undefined);
   await list(screen(/Account B.*未授权[\s\S]*API fixture.*缺少密钥/, esc));
 
-  const withoutProviders = { version: 3, providers: [], codexAccounts: [], groups: [empty] };
+  const withoutProviders = { version: 4, providers: [], codexAccounts: [], groups: [empty] };
   await json(configPath, withoutProviders);
   await list(screen(/共 0 个[\s\S]*添加供应商/, esc));
   const noticeCount = first.notices.length;
-  first.screens.push(screen(/管理分组/, enter), screen(/添加模型/, enter), screen(/绑定 Codex 账号/, down, enter),
+  first.screens.push(screen(/管理分组/, enter), screen(/添加模型/, enter), screen(/绑定生图账号/, down, enter),
     screen(/未绑定/, esc), screen(/管理分组/, esc));
   await first.session.prompt('/provider group');
   assert.equal(first.screens.length, 0);

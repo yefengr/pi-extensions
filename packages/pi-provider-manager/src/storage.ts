@@ -18,6 +18,7 @@ import {
   type ManagedProviderType,
   type ModelRoute,
   type ProviderManagerConfig,
+  type QuotaTemplate,
 } from "./types.ts";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -41,7 +42,7 @@ export function createEmptyProviderConfig(): ProviderManagerConfig {
 }
 
 /**
- * 只读取并校验现行格式，旧版本由独立脚本迁移。
+ * 只读取并校验现行格式，不改写旧配置。
  */
 export async function loadProviderConfig(
   configPath: string,
@@ -73,7 +74,7 @@ export async function writeProviderConfigAtomic(
 }
 
 /**
- * provider-manager.json 的更新锁，供账户和线路编辑及独立迁移使用。
+ * provider-manager.json 的更新锁，供账户和线路编辑使用。
  * 不得在 UI 交互期间持有；锁内必须重新读取最新配置。
  * 不自动回收陈旧锁；超时后失败关闭，避免误删仍存活进程的锁。
  */
@@ -180,6 +181,7 @@ export function createManagedProvider(input: {
   name: string;
   provider: ManagedProviderType;
   baseUrl: string;
+  quotaTemplate?: QuotaTemplate;
 }): ManagedProvider {
   if (!isValidProviderTypeId(input.provider)) {
     throw new ProviderManagerConfigError(`供应商类型无效：${input.provider}`);
@@ -189,6 +191,7 @@ export function createManagedProvider(input: {
     name: normalizeName(input.name),
     provider: input.provider,
     baseUrl: normalizeBaseUrl(input.baseUrl),
+    ...(input.quotaTemplate === undefined ? {} : { quotaTemplate: input.quotaTemplate }),
   };
 }
 
@@ -234,7 +237,7 @@ export function validateProviderConfig(value: unknown): ProviderManagerConfig {
   if (value.version !== PROVIDER_MANAGER_VERSION) {
     throw new ProviderManagerConfigError(`不支持的供应商配置版本：${String(value.version)}`);
   }
-  if (value.defaults !== undefined || value.lastUsed !== undefined) {
+  if ("defaults" in value || "lastUsed" in value) {
     throw new ProviderManagerConfigError("供应商配置包含旧格式字段");
   }
   const providers = validateProviders(value.providers);
@@ -282,15 +285,15 @@ function validateProviderGroups(
     if (!Array.isArray(group.routes)) {
       throw new ProviderManagerConfigError("分组 routes 必须是数组");
     }
-    if (group.codexAccountId !== undefined && (typeof group.codexAccountId !== "string" || !accountIds.has(group.codexAccountId))) {
-      throw new ProviderManagerConfigError("分组绑定的 Codex 账号不存在");
+    if (Object.keys(group).some((key) => key !== "id" && key !== "name" && key !== "routes" && key !== "imageAccountId")) {
+      throw new ProviderManagerConfigError("分组包含未知字段");
+    }
+    if (group.imageAccountId !== undefined && (typeof group.imageAccountId !== "string" || !accountIds.has(group.imageAccountId))) {
+      throw new ProviderManagerConfigError("生图绑定的 Codex 账号不存在");
     }
     const modelIds = new Set<string>();
     for (const route of group.routes) {
-      validateModelRoute(route, providerById);
-      if (route.kind === NATIVE_OAUTH_KIND && !group.codexAccountId) {
-        throw new ProviderManagerConfigError("使用 Codex 订阅前须为分组绑定一个 Codex 账号");
-      }
+      validateModelRoute(route, providerById, accountIds);
       if (modelIds.has(route.modelId)) {
         throw new ProviderManagerConfigError("同一分组不能重复配置同一模型 ID，请编辑已有条目以更换渠道");
       }
@@ -307,7 +310,11 @@ function validateProviderGroups(
   }
 }
 
-function validateModelRoute(route: unknown, providerById: ReadonlyMap<string, ManagedProvider>): asserts route is ModelRoute {
+function validateModelRoute(
+  route: unknown,
+  providerById: ReadonlyMap<string, ManagedProvider>,
+  accountIds: ReadonlySet<string>,
+): asserts route is ModelRoute {
   if (!isRecord(route)
     || typeof route.provider !== "string" || !isValidProviderTypeId(route.provider)
     || typeof route.modelId !== "string" || !route.modelId.trim()) {
@@ -315,12 +322,16 @@ function validateModelRoute(route: unknown, providerById: ReadonlyMap<string, Ma
   }
   if (route.kind === NATIVE_OAUTH_KIND) {
     if (route.provider !== NATIVE_OAUTH_PROVIDER
-      || Object.keys(route).some((key) => key !== "kind" && key !== "provider" && key !== "modelId")) {
+      || Object.keys(route).some((key) => key !== "kind" && key !== "provider" && key !== "modelId" && key !== "accountId")) {
       throw new ProviderManagerConfigError("Pi 原生登录路由仅支持 openai-codex，且不能包含线路或覆盖字段");
+    }
+    if (typeof route.accountId !== "string" || !accountIds.has(route.accountId)) {
+      throw new ProviderManagerConfigError("订阅路由引用的 Codex 账号不存在");
     }
     return;
   }
-  if (route.kind !== undefined || typeof route.providerId !== "string" || !UUID_PATTERN.test(route.providerId)) {
+  if (typeof route.providerId !== "string" || !UUID_PATTERN.test(route.providerId)
+    || Object.keys(route).some((key) => key !== "provider" && key !== "modelId" && key !== "providerId")) {
     throw new ProviderManagerConfigError("分组模型路由无效");
   }
   if (providerById.get(route.providerId)?.provider !== route.provider) {
@@ -359,6 +370,9 @@ function validateManagedProvider(value: unknown): asserts value is ManagedProvid
     throw new ProviderManagerConfigError(
       `供应商认证方式无效：${String(value.auth)}（只支持 bearer 或 x-api-key）`,
     );
+  }
+  if (value.quotaTemplate !== undefined && value.quotaTemplate !== "deepseek" && value.quotaTemplate !== "sub2api") {
+    throw new ProviderManagerConfigError("供应商额度模板无效");
   }
   if (typeof value.baseUrl !== "string") {
     throw new ProviderManagerConfigError("供应商 Base URL 无效");

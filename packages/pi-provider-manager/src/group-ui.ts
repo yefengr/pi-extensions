@@ -25,7 +25,7 @@ function routeIndex(group: ProviderGroup, modelId: string, expected?: ModelRoute
   if (!expected) {
     if (current) throw new Error("模型已存在，请返回编辑已有条目以更换渠道。");
   } else if (!current || current.kind !== expected.kind || current.provider !== expected.provider
-    || (current.kind !== NATIVE_OAUTH_KIND && expected.kind !== NATIVE_OAUTH_KIND && current.providerId !== expected.providerId)) {
+    || routeSource(current) !== routeSource(expected)) {
     throw new Error("模型线路已被其他会话修改或移除，请返回重新选择。");
   }
   return index;
@@ -46,21 +46,12 @@ function removeRoute(config: ProviderManagerConfig, ctx: ExtensionContext, group
   group.routes.splice(index, 1);
 }
 
-function subscription(modelId: string): ModelRoute {
-  return { kind: NATIVE_OAUTH_KIND, provider: NATIVE_OAUTH_PROVIDER, modelId };
+function routeSource(route: ModelRoute): string {
+  return route.kind === NATIVE_OAUTH_KIND ? route.accountId : route.providerId;
 }
 
-function selectAccount(latest: ProviderManagerConfig, previous: ProviderGroup, value: string) {
-  const current = findGroup(latest, previous.id);
-  if (current.codexAccountId !== previous.codexAccountId) throw new Error("账号绑定已被修改，请返回重新选择。");
-  if (value === "@unbind") {
-    if (current.routes.some(({ kind }) => kind === NATIVE_OAUTH_KIND)) throw new Error("请先移除组内的 Codex 订阅线路。");
-    delete current.codexAccountId;
-  } else {
-    if (!latest.codexAccounts.some(({ id }) => id === value)) throw new Error("账号已删除，请返回重新选择。");
-    current.codexAccountId = value;
-  }
-  return current;
+function requireAccount(config: ProviderManagerConfig, accountId: string) {
+  if (!config.codexAccounts.some(({ id }) => id === accountId)) throw new Error("账号已删除，请返回重新选择。");
 }
 
 /** 只通过 apply 返回的配置更新视图；交互期间不获取配置锁。 */
@@ -77,8 +68,8 @@ export async function manageGroups(ctx: ExtensionContext, config: ProviderManage
   const visible = (text: string, sensitive: readonly string[] = []) => safeRouteLabel(config, text, sensitive);
   const formatError = (error: unknown, sensitive: readonly string[] = []) =>
     visible(error instanceof Error ? error.message : "保存失败，请重试。", sensitive);
-  const accountLabel = (group: ProviderGroup) => visible(config.codexAccounts.find(({ id }) => id === group.codexAccountId)?.name ?? "未绑定");
-  const summary = (group: ProviderGroup) => [`${group.routes.length} 个模型`, `Codex：${accountLabel(group)}`,
+  const accountLabel = (accountId?: string) => visible(config.codexAccounts.find(({ id }) => id === accountId)?.name ?? "未绑定");
+  const summary = (group: ProviderGroup) => [`${group.routes.length} 个模型`, `生图：${accountLabel(group.imageAccountId)}`,
     group.id === selectedId && "当前会话", group.id === config.activeGroupId && "新会话默认"].filter(Boolean).join(" · ");
   const groupItems = () => (config.groups ?? []).map((group) => item(group.id, visible(group.name), summary(group)));
 
@@ -98,7 +89,8 @@ export async function manageGroups(ctx: ExtensionContext, config: ProviderManage
           return;
         }
         const original = source && findGroup(latest, source.id);
-        latest.groups ??= [];latest.groups.push({ id, name, routes: structuredClone(original?.routes ?? []), codexAccountId: original?.codexAccountId });
+        latest.groups ??= [];
+        latest.groups.push({ id, name, routes: structuredClone(original?.routes ?? []), imageAccountId: original?.imageAccountId });
       }),
     });
     return saved ? id : undefined;
@@ -117,21 +109,40 @@ export async function manageGroups(ctx: ExtensionContext, config: ProviderManage
     });
   }
 
-  async function bindAccount(group: ProviderGroup, modelId?: string, expected?: ModelRoute) {
+  function accountItems(currentId?: string) {
+    return config.codexAccounts.map(({ id, name }) => item(id, visible(name), id === currentId ? "当前账号" : undefined));
+  }
+
+  async function bindImage(group: ProviderGroup) {
     if (!config.codexAccounts.length) {
       ctx.ui.notify("还没有可选的 Codex 账号，请先用 /provider list 添加并授权。", "info");
       return;
     }
-    const mayUnbind = !modelId && group.codexAccountId && !group.routes.some(({ kind }) => kind === NATIVE_OAUTH_KIND);
     return selectGroupItem(ctx, {
-      title: "分组 Codex 账号", formatError, focus: group.codexAccountId,
-      subtitle: modelId ? `绑定账号并为 ${visible(modelId)} 使用订阅。` : "组内订阅模型和生图共用此账号，也可以只用于生图。",
-      items: [...config.codexAccounts.map(({ id, name }) => item(id, visible(name), id === group.codexAccountId ? "当前账号" : undefined)),
-        ...(mayUnbind ? [item("@unbind", "取消绑定")] : [])],
+      title: "分组生图账号", formatError, focus: group.imageAccountId,
+      subtitle: "仅用于生图，不影响组内聊天线路。",
+      items: [...accountItems(group.imageAccountId), ...(group.imageAccountId ? [item("@unbind", "取消绑定")] : [])],
       commit: async (value) => save((latest) => {
-        const current = selectAccount(latest, group, value);
-        // 首次配置订阅时一次保存绑定和线路，取消或并发冲突不会留下半次修改。
-        if (modelId) assignRoute(current, subscription(modelId), expected);
+        const current = findGroup(latest, group.id);
+        if (current.imageAccountId !== group.imageAccountId) throw new Error("生图绑定已被修改，请返回重新选择。");
+        if (value === "@unbind") delete current.imageAccountId;
+        else {
+          requireAccount(latest, value);
+          current.imageAccountId = value;
+        }
+      }),
+    });
+  }
+
+  async function bindSubscription(group: ProviderGroup, modelId: string, expected?: ModelRoute) {
+    const accountId = expected?.kind === NATIVE_OAUTH_KIND ? expected.accountId : undefined;
+    return selectGroupItem(ctx, {
+      title: "模型 Codex 账号", formatError, focus: accountId,
+      subtitle: `为 ${visible(modelId)} 选择订阅账号，不影响其他模型或生图。`,
+      items: accountItems(accountId),
+      commit: async (value) => save((latest) => {
+        requireAccount(latest, value);
+        assignRoute(findGroup(latest, group.id), { kind: NATIVE_OAUTH_KIND, provider: NATIVE_OAUTH_PROVIDER, modelId, accountId: value }, expected);
       }),
     });
   }
@@ -147,29 +158,24 @@ export async function manageGroups(ctx: ExtensionContext, config: ProviderManage
     const { codex, lines } = optionsFor(modelId);
     const focus = expected?.kind === NATIVE_OAUTH_KIND ? "@codex" : expected?.providerId;
     const items: SelectItem[] = [];
-    if (codex) items.push(item("@codex", NATIVE_OAUTH_LABEL,
-      `${group.codexAccountId ? accountLabel(group) : "选择分组账号"}${focus === "@codex" ? " · 当前线路" : ""}`));
+    if (codex) items.push(item("@codex", NATIVE_OAUTH_LABEL, expected?.kind === NATIVE_OAUTH_KIND
+      ? `${accountLabel(expected.accountId)} · 当前线路` : "选择模型账号"));
     for (const line of lines) items.push(item(line.id, `API · ${visible(line.name)}`, `${line.provider}${focus === line.id ? " · 当前线路" : ""}`));
     if (expected && (config.activeGroupId !== group.id || group.routes.length > 1)) items.push(item("@remove", "从分组移除此模型"));
     if (!items.length) {
       ctx.ui.notify(needProvider, "info");
       return false;
     }
-    const needsAccount = (value: string) => value === "@codex" && !group.codexAccountId;
     while (true) {
       const picked = await selectGroupItem(ctx, {
         title: `选择模型线路 · ${visible(modelId)}`, items, focus, formatError,
         subtitle: !codex && !lines.length ? needProvider : undefined,
         feedback: lines.some((line) => isInsecureRemoteUrl(line.baseUrl))
           ? { kind: "warning", text: "HTTP 线路可能明文传输 API Key，请仅在可信网络中使用。" } : undefined,
-        shouldCommit: (value) => !needsAccount(value),
+        shouldCommit: (value) => value !== "@codex",
         commit: async (value) => save((latest) => {
           const current = findGroup(latest, group.id);
           if (value === "@remove" && expected) return removeRoute(latest, ctx, current, expected, selectedId);
-          if (value === "@codex") {
-            selectAccount(latest, group, group.codexAccountId!);
-            return assignRoute(current, subscription(modelId), expected);
-          }
           const selected = lines.find(({ id }) => id === value);
           const line = latest.providers.find(({ id }) => id === value);
           if (!line || JSON.stringify(line) !== JSON.stringify(selected)) throw new Error("线路已被其他会话修改，请返回重新选择。");
@@ -177,7 +183,7 @@ export async function manageGroups(ctx: ExtensionContext, config: ProviderManage
         }),
       });
       if (!picked) return false;
-      if (!needsAccount(picked) || await bindAccount(group, modelId, expected)) return true;
+      if (picked !== "@codex" || await bindSubscription(group, modelId, expected)) return true;
     }
   }
 
@@ -208,10 +214,10 @@ export async function manageGroups(ctx: ExtensionContext, config: ProviderManage
       const picked = await selectGroupItem(ctx, {
         title: `编辑分组 · ${visible(group.name)}`, subtitle: summary(group), focus, formatError,
         items: [...group.routes.map((route) => {
-          const line = route.kind === NATIVE_OAUTH_KIND ? `${NATIVE_OAUTH_LABEL} · ${accountLabel(group)}`
+          const line = route.kind === NATIVE_OAUTH_KIND ? `${NATIVE_OAUTH_LABEL} · ${accountLabel(route.accountId)}`
             : `API · ${visible(config.providers.find((entry) => entry.id === route.providerId)!.name)}`;
           return item(routeKey(route.modelId), visible(route.modelId), line);
-        }), item("@add", "＋ 添加模型"), item("@codex", group.codexAccountId ? "更换 Codex 账号" : "绑定 Codex 账号", accountLabel(group)),
+        }), item("@add", "＋ 添加模型"), item("@image", group.imageAccountId ? "更换生图账号" : "绑定生图账号", accountLabel(group.imageAccountId)),
         ...(!isDefault && group.routes.length ? [item("@default", "设为默认分组", "仅影响新会话")] : []), item("@rename", "重命名分组"),
         ...(!isDefault ? [item("@delete", "删除分组")] : [])],
         shouldCommit: (value) => value === "@default",
@@ -223,10 +229,10 @@ export async function manageGroups(ctx: ExtensionContext, config: ProviderManage
       if (!picked) return;
       focus = picked;
       if (picked === "@add") focus = await addModel(group) ?? picked;
-      else if (picked === "@codex") await bindAccount(group);
+      else if (picked === "@image") await bindImage(group);
       else if (picked === "@default") {
         ctx.ui.notify("已更新新会话默认组；已有会话保持原选择。", "info");
-        focus = "@codex";
+        focus = "@image";
       } else if (picked === "@rename") await nameGroup("rename", group);
       else if (picked === "@delete") {
         if (await deleteGroup(group)) return;

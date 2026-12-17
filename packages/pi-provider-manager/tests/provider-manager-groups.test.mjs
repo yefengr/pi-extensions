@@ -30,12 +30,16 @@ test("a physical model ID is exact and unique only within its group", () => {
 
 test("a group may bind Codex only for images; a Codex chat route requires a known account", () => {
   const account = { id: randomUUID(), name: "Images" };
-  const imageGroup = { ...group, codexAccountId: account.id };
+  const imageGroup = { ...group, imageAccountId: account.id };
   const codex = { kind: "native-oauth", provider: "openai-codex", modelId: "codex-chat" };
   const config = { ...base, codexAccounts: [account], groups: [imageGroup] };
   assert.equal(validateProviderConfig(config), config);
   assert.throws(() => validateProviderConfig({ ...config, codexAccounts: [] }), /账号不存在/);
-  assert.throws(() => validateProviderConfig({ ...base, groups: [{ ...group, routes: [codex] }] }), /绑定/);
+  assert.throws(() => validateProviderConfig({ ...config, groups: [{ ...imageGroup, routes: [codex] }] }), /订阅路由引用的 Codex 账号不存在/);
+  assert.throws(() => validateProviderConfig({ ...config, groups: [{ ...group, routes: [{ ...codex, accountId: line.id }] }] }), /账号不存在/);
+  const chatOnly = { ...config, groups: [{ ...group, routes: [{ ...codex, accountId: account.id }] }] };
+  assert.equal(validateProviderConfig(chatOnly), chatOnly);
+  assert.throws(() => validateProviderConfig({ ...config, groups: [{ ...group, routes: [{ ...route, accountId: account.id }] }] }), /路由无效/);
   assert.throws(() => validateProviderConfig({ ...base, codexAccounts: [{ ...account, id: line.id }] }), /UUID 重复/);
   assert.throws(() => validateProviderConfig({ ...base, codexAccounts: [{ ...account, access: "fixture" }] }), /账号配置无效/);
 });

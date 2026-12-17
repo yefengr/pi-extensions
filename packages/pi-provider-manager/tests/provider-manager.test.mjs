@@ -40,7 +40,9 @@ test("provider config round trips atomically with private permissions", async (t
 
 test("invalid and older configs are rejected without repairing or rewriting them", async (t) => {
   const configPath = path.join(await fixture(t), "provider-manager.json");
-  for (const content of ['{ invalid', '{"version":1,"providers":[],"lastUsed":{}}', '{"version":1,"providers":[]}', '{"version":2,"providers":[]}']) {
+  const legacyGroup = { id: line("Fixture").id, name: "Fixture", routes: [], codexAccountId: line("Account").id };
+  for (const content of ['{ invalid', '{"version":1,"providers":[],"lastUsed":{}}', '{"version":1,"providers":[]}', '{"version":2,"providers":[]}',
+    '{"version":3,"providers":[],"codexAccounts":[]}', JSON.stringify({ ...createEmptyProviderConfig(), groups: [legacyGroup] })]) {
     await writeFile(configPath, content);
     await assert.rejects(loadProviderConfig(configPath));
     assert.equal(await readFile(configPath, "utf8"), content);
@@ -65,6 +67,7 @@ test("line validation permits API provider IDs but does not allow credentials in
   assert.throws(() => validateProviderConfig({ ...config, providers: [{ ...candidate, apiKey: "fixture" }] }), /Key/);
   assert.throws(() => validateProviderConfig({ ...config, providers: [{ ...candidate, provider: "openai-codex" }] }), /类型无效/);
   assert.throws(() => validateProviderConfig({ ...config, providers: [{ ...candidate, auth: "oauth" }] }), /认证方式/);
+  assert.throws(() => validateProviderConfig({ ...config, providers: [{ ...candidate, quotaTemplate: "custom" }] }), /额度模板无效/);
   assert.equal(isInsecureRemoteUrl("http://localhost/v1"), false);
   assert.equal(isInsecureRemoteUrl("http://gateway.example/v1"), true);
 });

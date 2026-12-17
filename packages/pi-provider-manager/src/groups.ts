@@ -45,6 +45,18 @@ export function supportsApiLine(model: Model<Api>, line: ManagedProvider): boole
   return model.provider === line.provider && (!line.auth || line.auth === auth);
 }
 
+// 运行时只安装当前目录还能解析的线路。编辑时仍由 resolveRoutes 严格拒绝错误输入。
+export function catalogRoutes(group: ProviderGroup | undefined, config: ProviderManagerConfig, catalog: readonly Model<Api>[]): ResolvedRoute[] {
+  if (!group) return [];
+  return group.routes.flatMap((route) => {
+    try { return resolveRoutes({ ...group, routes: [route] }, config, catalog); }
+    catch (error) {
+      if (error instanceof ProviderManagerConfigError) return [];
+      throw error;
+    }
+  });
+}
+
 export function resolveRoutes(group: ProviderGroup | undefined, config: ProviderManagerConfig, catalog: readonly Model<Api>[]): ResolvedRoute[] {
   return (group?.routes ?? []).map((route) => {
     const matchesApi = route.kind === NATIVE_OAUTH_KIND ? isNativeOAuthModel : isRouteModel;

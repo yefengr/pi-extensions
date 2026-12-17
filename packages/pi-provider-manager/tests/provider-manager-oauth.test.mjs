@@ -11,7 +11,7 @@ import { credentialId } from "../src/types.ts";
 const sdk = process.env.PROVIDER_MANAGER_PI_SDK ?? "@earendil-works/pi-coding-agent";
 const extension = new URL("../index.ts", import.meta.url).pathname;
 const codexProvider = "openai-codex";
-const oauthRoute = (modelId) => ({ kind: "native-oauth", provider: codexProvider, modelId });
+const oauthRoute = (modelId, accountId) => ({ kind: "native-oauth", provider: codexProvider, modelId, accountId });
 const apiRoute = (model, line) => ({ provider: model.provider, modelId: model.id, providerId: line.id });
 const group = (name, ...routes) => ({ id: randomUUID(), name, routes });
 
@@ -23,11 +23,11 @@ test("Codex account routes accept only native Codex identity and coexist with AP
   const codex = { provider: codexProvider, id: "fixture-codex", api: "openai-codex-responses" };
   const openai = { provider: "openai", id: "fixture-api", api: "openai-responses" };
   const line = fixtureLine();
-  const native = oauthRoute(codex.id);
-  const api = apiRoute(openai, line);
   const account = { id: randomUUID(), name: "Fixture Codex" };
-  const mixed = { ...group("Mixed", native, api), codexAccountId: account.id };
-  const config = { version: 3, providers: [line], codexAccounts: [account], groups: [mixed], activeGroupId: mixed.id };
+  const native = oauthRoute(codex.id, account.id);
+  const api = apiRoute(openai, line);
+  const mixed = group("Mixed", native, api);
+  const config = { version: 4, providers: [line], codexAccounts: [account], groups: [mixed], activeGroupId: mixed.id };
   assert.equal(validateProviderConfig(config), config);
   assert.deepEqual(resolveRoutes(mixed, config, [openai, codex]), [{ route: native, model: codex }, { route: api, model: openai, supplier: line }]);
   for (const extra of [{ providerId: line.id }, { baseUrl: "https://bad.example" }, { apiKey: "fake" }, { headers: {} }, { extra: true },
@@ -72,9 +72,10 @@ test("Pi routes mixed groups through native Codex without exposing OAuth to mana
   const modelsPath = path.join(root, "models.json");
   const nativeModels = '{"providers":{}}\n';
   const account = { id: randomUUID(), name: "Fixture Codex" };
+  const secondAccount = { id: randomUUID(), name: "Second Codex" };
   const writeAuth = async (patch) => writeFile(authPath, JSON.stringify({ ...JSON.parse(await readFile(authPath)), ...patch }), { mode: 0o600 });
   const writeLogin = () => writeAuth({
-    [credentialId(account.id)]: { type: "oauth", access, refresh: "fixture-refresh", expires: Date.now() + 24 * 60 * 60 * 1000 },
+    [credentialId(account.id)]: { type: "oauth", accountId: fakeAccount, access, refresh: "fixture-refresh", expires: Date.now() + 24 * 60 * 60 * 1000 },
   });
   await writeFile(modelsPath, nativeModels);
   const modelRuntime = await ModelRuntime.create({ modelsPath, authPath, allowModelNetwork: false });
@@ -88,13 +89,13 @@ test("Pi routes mixed groups through native Codex without exposing OAuth to mana
   const keySlot = credentialId(line.id);
   const setKey = (key) => writeAuth({ [keySlot]: { type: "api_key", key } });
   await setKey("fixture-key");
-  const native = oauthRoute(codex.id);
+  const native = oauthRoute(codex.id, account.id);
   const api = apiRoute(openai, line);
   const other = apiRoute(otherModel, line);
-  const mixed = { ...group("Mixed", native, other), codexAccountId: account.id };
+  const mixed = { ...group("Mixed", native, other), imageAccountId: account.id };
   const apiOnly = group("API only", api);
   const incomplete = group("Missing selected", other);
-  const config = { version: 3, providers: [line], codexAccounts: [account], groups: [mixed, apiOnly, incomplete], activeGroupId: mixed.id };
+  const config = { version: 4, providers: [line], codexAccounts: [account, secondAccount], groups: [mixed, apiOnly, incomplete], activeGroupId: mixed.id };
   await writeProviderConfigAtomic(configPath, config);
   const settingsManager = SettingsManager.inMemory({ transport: "sse", retry: { enabled: false, provider: { maxRetries: 0 } } });
   const { resourceLoader, diagnostics } = await createAgentSessionServices({ cwd: root, agentDir: root, modelRuntime,
@@ -104,7 +105,7 @@ test("Pi routes mixed groups through native Codex without exposing OAuth to mana
   const pmOther = modelRuntime.getModel("pm", otherModel.id);
   assert.ok(pmCodex && pmOther, "mixed group loads before login");
   assert.equal(modelRuntime.getModel("pm", `codex/${codex.id}`), undefined);
-  assert.match(pmCodex.name, /Codex 订阅/);
+  assert.equal(pmCodex.name, codex.name);
   const { session, extensionsResult } = await createAgentSession({ cwd: root, agentDir: root, modelRuntime,
     settingsManager, resourceLoader, sessionManager: SessionManager.inMemory(root), model: pmCodex, noTools: "all" });
   t.after(() => session.dispose());
@@ -158,7 +159,12 @@ test("Pi routes mixed groups through native Codex without exposing OAuth to mana
   assert.deepEqual(errors, []);
   assert.match(statuses.at(-1), /Fixture Codex/);
   assert.ok(!modelRuntime.getAvailableSnapshot().some(({ provider }) => provider === codexProvider));
-  assert.equal(modelRuntime.getRegisteredProviderIds().filter((id) => id.startsWith("pm-line-")).length, 1);
+  const physical = modelRuntime.getRegisteredProviderIds().filter((id) => id.startsWith("pm-line-"));
+  assert.equal(physical.length, 2);
+  assert.deepEqual(physical.flatMap((id) => modelRuntime.getProvider(id).getModels().map(({ api }) => api)).sort(),
+    ["openai-codex-responses", "openai-responses"]);
+  const physicalCodex = physical.find((id) => modelRuntime.getProvider(id).getModels().some((model) => model.api === codex.api));
+  assert.ok(physicalCodex);
   async function noSend(message) {
     await session.prompt("must not send");
     assert.deepEqual(calls.splice(0), []);
@@ -168,7 +174,8 @@ test("Pi routes mixed groups through native Codex without exposing OAuth to mana
     await session.prompt("local fixture");
     const response = session.messages.at(-1);
     assert.deepEqual(calls.splice(0), [expected], response.errorMessage);
-    assert.match(response.provider, provider);
+    if (typeof provider === "string") assert.equal(response.provider, provider);
+    else assert.match(response.provider, provider);
     assert.equal(response.api, api);
   }
   await noSend(/未授权/);
@@ -184,7 +191,7 @@ test("Pi routes mixed groups through native Codex without exposing OAuth to mana
   await writeLogin();
   await modelRuntime.refresh({ allowNetwork: false });
   const nativeRequest = { url: "https://chatgpt.com/backend-api/codex/responses", auth: `Bearer ${access}`, account: fakeAccount };
-  await send(nativeRequest, /^openai-codex$/, "openai-codex-responses");
+  await send(nativeRequest, physicalCodex, "openai-codex-responses");
   activeIdentity();
 
   groupChoice = "API only";
@@ -196,7 +203,7 @@ test("Pi routes mixed groups through native Codex without exposing OAuth to mana
   assert.match(preview.message, /Test Key Line/);
   assert.doesNotMatch(preview.message, /https?:|fixture-key/);
   assert.equal(await readFile(configPath, "utf8"), beforeSwitch);
-  await send(nativeRequest, /^openai-codex$/, "openai-codex-responses");
+  await send(nativeRequest, physicalCodex, "openai-codex-responses");
 
   approve = true;
   duringConfirm = () => setKey("concurrent-key");
@@ -223,7 +230,7 @@ test("Pi routes mixed groups through native Codex without exposing OAuth to mana
   assert.match(confirms.at(-1).message, /API Key .*Test Key Line.*→ Codex 订阅/);
   assert.deepEqual(errors, []);
   activeIdentity();
-  await send(nativeRequest, /^openai-codex$/, "openai-codex-responses");
+  await send(nativeRequest, physicalCodex, "openai-codex-responses");
 
   const beforeRemoval = await readFile(configPath, "utf8");
   screens.push(screen(/管理分组/, enter), screen(/编辑分组/, enter), (component) => {
@@ -256,7 +263,7 @@ test("Pi routes mixed groups through native Codex without exposing OAuth to mana
   await writeProviderConfigAtomic(configPath, { ...config, groups: [apiOnly, incomplete], activeGroupId: incomplete.id });
   await noSend(/当前分组未配置/);
   await writeProviderConfigAtomic(configPath, { ...config, activeGroupId: apiOnly.id });
-  await send(nativeRequest, /^openai-codex$/, "openai-codex-responses");
+  await send(nativeRequest, physicalCodex, "openai-codex-responses");
   await writeFile(configPath, JSON.stringify({ ...config, groups: [{ ...mixed, routes: [{ ...native, apiKey: "forbidden" }, other] }, apiOnly, incomplete] }));
   await noSend(/不能包含线路或覆盖字段/);
   await writeProviderConfigAtomic(configPath, config);
@@ -312,6 +319,7 @@ test("Pi routes mixed groups through native Codex without exposing OAuth to mana
   assert.deepEqual(saved.groups.slice(0, 3), config.groups);
   const copied = saved.groups[3];
   assert.equal(copied.name, "Mixed 副本");
+  assert.equal(copied.imageAccountId, mixed.imageAccountId);
   assert.deepEqual(copied.routes, [api, other]);
   assert.ok(!JSON.stringify(saved).includes("fixture-refresh"));
 
@@ -326,28 +334,37 @@ test("Pi routes mixed groups through native Codex without exposing OAuth to mana
     waitForFeedback = /模型线路已被其他会话修改/;
     component.handleInput(up);
     component.handleInput(enter);
-  }, screen(/编辑分组/, esc), screen(/管理分组/, esc));
+  }, screen(/模型 Codex 账号/, enter), screen(/选择模型线路/, esc), screen(/编辑分组/, esc), screen(/管理分组/, esc));
   await session.prompt("/provider group");
   assert.equal(waitForFeedback, undefined);
   assert.equal(screens.length, 0);
   assert.deepEqual(errors, []);
   assert.deepEqual(await savedConfig(), concurrent);
 
-  screens.push(...editCopied(), screen(/选择模型线路/, up, up, enter), screen(/编辑分组/, esc), screen(/管理分组/, esc));
+  screens.push(...editCopied(), screen(/选择模型线路/, up, up, enter), screen(/模型 Codex 账号/, down, enter),
+    screen(/编辑分组/, esc), screen(/管理分组/, esc));
   await session.prompt("/provider group");
   assert.equal(screens.length, 0);
   assert.deepEqual(errors, []);
-  assert.deepEqual((await savedConfig()).groups[3].routes, [native, other]);
+  assert.deepEqual((await savedConfig()).groups[3], { ...updatedCopy, routes: [oauthRoute(codex.id, secondAccount.id), other] });
 
-  // 首次启用订阅时才选择分组账号，取消不得部分写入。
+  // 模型账号选择取消不保存，订阅线路也不修改生图绑定。
   const chooseSubscription = () => [screen(/管理分组/, down, enter), screen(/编辑分组/, enter), screen(/选择模型线路/, up, enter)];
   const beforeBinding = await readFile(configPath, "utf8");
-  screens.push(...chooseSubscription(), screen(/分组 Codex 账号/, esc), screen(/选择模型线路/, esc), screen(/编辑分组/, esc), screen(/管理分组/, esc));
+  screens.push(...chooseSubscription(), screen(/模型 Codex 账号/, esc), screen(/选择模型线路/, esc), screen(/编辑分组/, esc), screen(/管理分组/, esc));
   await session.prompt("/provider group");
   assert.equal(await readFile(configPath, "utf8"), beforeBinding);
-  screens.push(...chooseSubscription(), screen(/分组 Codex 账号/, enter), screen(/编辑分组/, esc), screen(/管理分组/, esc));
+  screens.push(...chooseSubscription(), screen(/模型 Codex 账号/, enter), screen(/编辑分组/, esc), screen(/管理分组/, esc));
   await session.prompt("/provider group");
-  assert.deepEqual((await savedConfig()).groups[1], { ...apiOnly, routes: [native], codexAccountId: account.id });
+  assert.deepEqual((await savedConfig()).groups[1], { ...apiOnly, routes: [native] });
+
+  const chooseImage = () => [screen(/管理分组/, enter), screen(/编辑分组/, down, down, down, enter)];
+  screens.push(...chooseImage(), screen(/分组生图账号/, down, enter), screen(/编辑分组/, esc), screen(/管理分组/, esc));
+  await session.prompt("/provider group");
+  assert.deepEqual((await savedConfig()).groups[0], { ...mixed, imageAccountId: secondAccount.id });
+  screens.push(...chooseImage(), screen(/分组生图账号/, down, enter), screen(/编辑分组/, esc), screen(/管理分组/, esc));
+  await session.prompt("/provider group");
+  assert.deepEqual((await savedConfig()).groups[0], { id: mixed.id, name: mixed.name, routes: mixed.routes });
   assert.deepEqual(errors, []);
   assert.equal(screens.length, 0);
   assert.deepEqual(calls, []);
