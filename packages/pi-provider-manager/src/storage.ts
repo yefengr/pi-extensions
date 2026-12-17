@@ -42,7 +42,7 @@ export function createEmptyProviderConfig(): ProviderManagerConfig {
 }
 
 /**
- * 只读取并校验现行格式，旧版本由独立脚本迁移。
+ * 只读取并校验现行格式，不改写旧配置。
  */
 export async function loadProviderConfig(
   configPath: string,
@@ -74,7 +74,7 @@ export async function writeProviderConfigAtomic(
 }
 
 /**
- * provider-manager.json 的更新锁，供账户和线路编辑及独立迁移使用。
+ * provider-manager.json 的更新锁，供账户和线路编辑使用。
  * 不得在 UI 交互期间持有；锁内必须重新读取最新配置。
  * 不自动回收陈旧锁；超时后失败关闭，避免误删仍存活进程的锁。
  */
@@ -285,7 +285,6 @@ function validateProviderGroups(
     if (!Array.isArray(group.routes)) {
       throw new ProviderManagerConfigError("分组 routes 必须是数组");
     }
-    if ("codexAccountId" in group) throw new ProviderManagerConfigError("分组包含旧格式字段 codexAccountId");
     if (Object.keys(group).some((key) => key !== "id" && key !== "name" && key !== "routes" && key !== "imageAccountId")) {
       throw new ProviderManagerConfigError("分组包含未知字段");
     }
