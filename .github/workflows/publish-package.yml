@@ -1,0 +1,96 @@
+name: Publish one package
+
+on:
+  workflow_call:
+    inputs:
+      directory: { type: string, required: true }
+      name: { type: string, required: true }
+      version: { type: string, required: true }
+
+permissions:
+  contents: read
+
+env:
+  PACKAGE_DIRECTORY: ${{ inputs.directory }}
+  PACKAGE_NAME: ${{ inputs.name }}
+  PACKAGE_VERSION: ${{ inputs.version }}
+  ARTIFACT_DIRECTORY: release-artifact
+  ARTIFACT_NAME: release-${{ inputs.directory }}-${{ inputs.version }}
+
+jobs:
+  pack:
+    if: github.repository == 'yefengr/pi-extensions' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run prepublishOnly -w "$PACKAGE_NAME"
+      - name: Pack workspace with its prepack hook
+        run: |
+          mkdir -p "$ARTIFACT_DIRECTORY"
+          npm pack -w "$PACKAGE_NAME" --pack-destination "$ARTIFACT_DIRECTORY"
+      - run: node scripts/release.mjs validate-artifact
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ env.ARTIFACT_DIRECTORY }}/*.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      integrity: ${{ steps.artifact.outputs.integrity }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ env.ARTIFACT_DIRECTORY }}
+      - id: artifact
+        run: |
+          node scripts/release.mjs validate-npm
+          node scripts/release.mjs validate-artifact
+      - name: Publish the verified tarball via npm OIDC
+        env:
+          TARBALL: ${{ steps.artifact.outputs.tarball }}
+        run: npm publish "$TARBALL" --provenance --access public --ignore-scripts --registry=https://registry.npmjs.org
+
+  finalize:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Verify npm integrity, tag the commit and create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INTEGRITY: ${{ needs.publish.outputs.integrity }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node scripts/github-release.mjs finalize "$PACKAGE_DIRECTORY" "$PACKAGE_VERSION" "$GITHUB_SHA" "$INTEGRITY"

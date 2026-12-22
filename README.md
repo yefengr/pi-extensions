@@ -77,7 +77,7 @@ npm run typecheck -w @yefengr/pi-notify
 Inspect the published tarball before releasing:
 
 ```bash
-npm pack --dry-run -w @yefengr/pi-notify
+npm pack --dry-run -w @yefengr/pi-monitor
 ```
 
 ### Shared engineering conventions
@@ -92,7 +92,7 @@ Cross-package record changes must update their consumers and the tests in `scrip
 
 ## Publishing
 
-Releases use manual semantic versioning and npm Trusted Publishing (GitHub Actions OIDC). A push to `main` that changes a package's `package.json` version starts `.github/workflows/release.yml`. Dependency or source changes without a version bump do not release a package.
+**Merging a version bump to `main` publishes directly to npm, without a manual approval step.** Only `pi-monitor`, `pi-subagents`, `pi-provider-manager`, and `pi-worktree` are [allowlisted](./scripts/release.mjs). Other workspaces remain in CI but cannot be released through these workflows. Existing packages and releases are unaffected.
 
 ### One-time npm setup
 
@@ -104,31 +104,31 @@ Configure a Trusted Publisher on npmjs.com for **each** package being published 
 - Workflow filename: `release.yml`
 - Environment: leave empty (this workflow does not use a GitHub environment)
 
-Do **not** enable the option that allows direct `npm publish`; `npm stage publish` remains allowed. No npm token is needed. Being listed as published above does not mean a package's Trusted Publisher has already been configured.
+Allow direct `npm publish`. npm validates the calling workflow `release.yml`, which delegates each package to [publish-package.yml](./.github/workflows/publish-package.yml). No npm token is needed.
 
 ### Release a version
 
 For example:
 
 ```bash
-npm version patch --workspace @yefengr/pi-notify --no-git-tag-version
+npm version patch --workspace @yefengr/pi-monitor --no-git-tag-version
 ```
 
-Commit the updated `package.json` and `package-lock.json`, then push to `main`. The workflow compares versions with the push's previous commit and checks the exact versions on the npm registry. Already-public versions are skipped; registry errors stop the workflow rather than being treated as unpublished versions.
+Include the workspace `package.json` and root `package-lock.json` in the PR. CI runs on PRs and manual requests, not on every push to `main`. On merge, [Release](./.github/workflows/release.yml) compares package versions with the previous commit and skips unchanged or already-public versions. Registry errors stop planning. If any candidates remain, Release runs the full reusable CI once on the merged commit.
 
-For unpublished candidates, the reusable CI checks run the complete Ubuntu suite and the Monitor/Worktree/Subagents/Task Status Windows jobs on both the `.node-version` runtime and Node 22.19, the minimum supported version. Each package's existing `prepublishOnly` checks and `npm pack` (including `prepack`) then run on the `.node-version` runtime. A separate OIDC job validates the uploaded tarball's identity and submits that tarball with `npm stage publish`; it does not install dependencies or run package lifecycle scripts.
+Each package then has its own independent jobs:
 
-After a successful staging run, a `tag` job creates the annotated tag `<package-directory>-v<version>` (for example `pi-notify-v0.3.4`) on the release commit. It holds only `contents: write`, separately from the `id-token: write` used by the staging job. If the job fails, create an annotated tag at that commit by hand; do not rerun the release workflow, because that would stage the same version again. The scheduled release workflow creates the GitHub Release after npm approval.
+1. **Pack** runs `prepublishOnly` and `npm pack` (including `prepack`) and validates the tarball identity.
+2. **Publish** validates the downloaded tarball and runs `npm publish` with OIDC and provenance, without installing dependencies or running package scripts.
+3. **Finalize** checks npm's exact package name, version and SHA-512 against the uploaded tarball, creates the annotated `<package-directory>-v<version>` tag at the published commit, and creates the GitHub Release immediately. Only this job can write repository contents.
 
-**Successful staging is not a public release.** Open npmjs.com **Staged Packages**, review the pending package, and approve it with 2FA to make it public. A workflow that skips all versions stages nothing.
+### Recover a failed release
 
-After approval, `.github/workflows/github-release.yml` checks npm every 30 minutes (at minute 7 and 37) and creates the GitHub Release once the version is public. A version still awaiting approval is skipped until a later run. The workflow never creates tags. If a version is public but its tag is missing, a scheduled run records a warning and skips it so existing versions do not fail every 30 minutes; a manual run fails and asks you to create the tag by hand. Run it manually with the `version` input to backfill a historical release; create the annotated tag at that version's release commit first.
+- **Not yet public:** run **Release** manually on `main` for one package. This publishes its current version if missing, even without a new bump. For authentication failures, check the Trusted Publisher settings above.
+- **Published, but finalization failed:** rerun only the failed `finalize` job on the original run. Do not upload again. Investigate any integrity mismatch before proceeding.
+- **Public version and existing tag:** run [GitHub Release](./.github/workflows/github-release.yml) manually on `main` with the package directory and optional historical version. This only creates a missing release; it does not create tags or publish to npm.
 
-To retry a single package, run the **Release** workflow manually on `main` and select its package name. Other branches are rejected, and already-public versions are skipped. If that version is still awaiting approval, another staging attempt may fail: check the existing Staged Packages entry and approve it, or reject the old entry before retrying. The workflow never automatically approves or replaces pending entries.
-
-If staging fails with `ENEEDAUTH`, the stage job first reports whether the OIDC endpoint was present. A missing endpoint means the job lost `id-token: write` or did not run from `main`; an `oidc` message in the verbose npm log means the registry rejected the exchange, so recheck the Trusted Publisher owner, repository, and workflow filename.
-
-This flow does not update installed Pi copies or deploy a server. It does create the release tags and GitHub Releases described above. If a package was published under a name that was later reverted, mark the old name with `npm deprecate` pointing to the current package.
+Publishing does not update installed Pi copies or deploy a server.
 
 ## License
 

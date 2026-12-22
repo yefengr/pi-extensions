@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFile, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -6,10 +7,7 @@ import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 export const PACKAGES = Object.freeze([
-  { directory: "pi-notify", name: "@yefengr/pi-notify" },
   { directory: "pi-monitor", name: "@yefengr/pi-monitor" },
-  { directory: "pi-task-efficiency", name: "@yefengr/pi-task-efficiency" },
-  { directory: "pi-task-status", name: "@yefengr/pi-task-status" },
   { directory: "pi-subagents", name: "@yefengr/pi-subagents" },
   { directory: "pi-provider-manager", name: "@yefengr/pi-provider-manager" },
   { directory: "pi-worktree", name: "@yefengr/pi-worktree" },
@@ -45,11 +43,6 @@ export function selectPackages(eventName, ref, selectedPackage) {
   return [selected];
 }
 
-export function packageMatrix() {
-  // GitHub Actions 的 matrix 只暴露目录名；包清单仍以 PACKAGES 为唯一真源。
-  return { include: PACKAGES.map(({ directory }) => ({ directory })) };
-}
-
 export async function readPreviousVersion(before, directory, run = exec) {
   const file = `packages/${directory}/package.json`;
   // 先确认提交可读；只有成功的 ls-tree 空结果才代表旧文件不存在。
@@ -61,7 +54,7 @@ export async function readPreviousVersion(before, directory, run = exec) {
   return validateVersion(JSON.parse(previous.stdout).version);
 }
 
-export async function isPublished(candidate, { fetchImpl = fetch, timeoutMs = REGISTRY_TIMEOUT_MS } = {}) {
+export async function isPublished(candidate, { fetchImpl = fetch, timeoutMs = REGISTRY_TIMEOUT_MS, integrity } = {}) {
   // 包名与版本均已校验；仅查询精确版本，不以 dist-tag 推断是否存在。
   const url = `${REGISTRY}/${encodeURIComponent(candidate.name)}/${candidate.version}`;
   const response = await fetchImpl(url, {
@@ -77,6 +70,9 @@ export async function isPublished(candidate, { fetchImpl = fetch, timeoutMs = RE
   const metadata = await response.json();
   if (metadata?.name !== candidate.name || metadata?.version !== candidate.version) {
     throw new Error(`Registry identity mismatch for ${candidate.name}@${candidate.version}`);
+  }
+  if (integrity !== undefined && metadata.dist?.integrity !== integrity) {
+    throw new Error(`Registry integrity mismatch for ${candidate.name}@${candidate.version}`);
   }
   return true;
 }
@@ -107,16 +103,16 @@ export async function createPlan({ eventName, ref, before, selectedPackage }, {
       continue;
     }
     include.push(candidate);
-    summary.push(`${candidate.name}@${candidate.version}: candidate for staging (not publicly released).`);
+    summary.push(`${candidate.name}@${candidate.version}: publish directly to npm.`);
   }
   return { hasPackages: include.length > 0, matrix: { include }, summary };
 }
 
 export function validateNpmVersion(version) {
   validateVersion(version);
-  const [major, minor] = version.split(".").map(Number);
-  if (major < 11 || (major === 11 && minor < 15)) {
-    throw new Error(`npm >=11.15.0 is required for staged publishing; found ${version}`);
+  const [major, minor, patch] = version.split(".").map(Number);
+  if (major < 11 || (major === 11 && (minor < 5 || (minor === 5 && patch < 1)))) {
+    throw new Error(`npm >=11.5.1 is required for trusted publishing; found ${version}`);
   }
 }
 
@@ -155,25 +151,21 @@ async function main(command) {
     }
     return;
   }
-  if (command === "matrix") {
-    process.stdout.write(`${JSON.stringify(packageMatrix())}\n`);
-    return;
-  }
   if (command === "validate-npm") {
     validateNpmVersion((await exec("npm", ["--version"])).stdout.trim());
     return;
   }
   if (command === "validate-artifact") {
-    validateNpmVersion((await exec("npm", ["--version"])).stdout.trim());
     const tarball = await validateArtifact(process.env.ARTIFACT_DIRECTORY, {
       directory: process.env.PACKAGE_DIRECTORY,
       name: process.env.PACKAGE_NAME,
       version: process.env.PACKAGE_VERSION,
     });
     await output("tarball", tarball);
+    await output("integrity", `sha512-${createHash("sha512").update(await readFile(tarball)).digest("base64")}`);
     return;
   }
-  throw new Error("Usage: node scripts/release.mjs <plan|matrix|validate-npm|validate-artifact>");
+  throw new Error("Usage: node scripts/release.mjs <plan|validate-npm|validate-artifact>");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

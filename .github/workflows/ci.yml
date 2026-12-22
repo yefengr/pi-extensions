@@ -1,4 +1,4 @@
-# CI：推送到 main、Pull Request 与手动触发时运行。
+# CI：PR、手动触发及 Release 复用；合入 main 不再单独重复跑。
 # - changes：判断本次改动是否只有文档（*.md、LICENSE），纯文档改动跳过代码任务。
 # - docs：检查改动的空白错误和已跟踪文档的站内链接；所有改动都运行。
 # - checks：在 `.node-version` 运行时上运行根 verify（typecheck、各包与脚本 lint、全部测试含跨包契约、文档链接、打包内容）。
@@ -9,8 +9,6 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
   workflow_call:
@@ -109,7 +107,7 @@ jobs:
 
       - run: npm ci
 
-      - name: Check npm version for staged publishing
+      - name: Check npm version for trusted publishing
         run: node scripts/release.mjs validate-npm
 
       - name: Verify
