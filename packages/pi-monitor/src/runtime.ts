@@ -90,6 +90,10 @@ export class MonitorRuntime {
     const continueAllowed = (record: MonitorRecord) => runnable &&
       (reason === "reload" || (record.autoResume === true && (reason === "startup" || reason === "resume")));
     binding.engine.restore(records, continueAllowed);
+    // 恢复途中到期或暂停会触发许可清理，等所有任务就绪后再为实际续跑的任务开启投递。
+    for (const task of binding.engine.records) {
+      if (task.status === "running") binding.allowed.add(task.id);
+    }
     this.changed(binding);
   }
 

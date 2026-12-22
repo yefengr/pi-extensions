@@ -137,6 +137,38 @@ test("startup and resume only continue tasks with autoResume; fork never does", 
   assert.equal(h.runtime.record(h.ctx, keepId).status, "paused");
 });
 
+for (const reason of ["startup", "resume", "reload"]) {
+  test(`${reason} delivers a restored once watch even when an earlier watch expires`, async (t) => {
+    const h = host(); t.after(() => h.runtime.dispose());
+    await h.call(start({ name: "过期", delivery: "notify", autoResume: true }));
+    h.entries.at(-1).data.record.deadlineAt = Date.now() - 1;
+    const result = await h.call(start({ autoResume: true }));
+    const id = result.details.tasks[0].id;
+    const notify = await h.call(start({ name: "仅通知", delivery: "notify", autoResume: true }));
+    h.handlers.get("session_start")({ reason }, h.ctx);
+    await eventually(() => h.messages.length === 1 && h.runtime.record(h.ctx, id).pending.length === 0);
+    assert.ok(h.entries.some((entry) => entry.customType === NOTIFICATION_TYPE && entry.data.receipt.deliveries[0].taskId === notify.details.tasks[0].id));
+    assert.equal(h.runtime.record(h.ctx, id).status, "completed");
+    assert.equal(h.messages[0].message.details.deliveries[0].taskId, id);
+    assert.equal(h.messages[0].options.triggerTurn, true);
+  });
+}
+
+test("resume delivers an existing batch after idle without another check", async (t) => {
+  const h = host(); t.after(() => h.runtime.dispose());
+  h.idle(false);
+  const result = await h.call(start({ mode: "continuous", autoResume: true }));
+  const id = result.details.tasks[0].id;
+  await eventually(() => h.runtime.record(h.ctx, id).pending.length === 1);
+  const batch = h.runtime.record(h.ctx, id).pending[0];
+  h.handlers.get("session_start")({ reason: "resume" }, h.ctx);
+  assert.equal(h.messages.length, 0);
+  h.idle(true); h.handlers.get("agent_settled")({}, h.ctx);
+  await eventually(() => h.messages.length === 1 && h.runtime.record(h.ctx, id).pending.length === 0);
+  assert.deepEqual(h.messages[0].message.details.deliveries[0].batchIds, [batch.id]);
+  assert.equal(h.runtime.record(h.ctx, id).lastCheckAt, batch.checkedAt);
+});
+
 test("busy agent and user queue retain batches, then one reminder covers both tasks", async (t) => {
   const h = host(); t.after(() => h.runtime.dispose());
   h.idle(false);
