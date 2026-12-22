@@ -175,7 +175,7 @@ export async function finalize(directory, version, commit, integrity, overrides 
   await verifyUpload(candidate, integrity, deps);
   const { tag } = await createTag(directory, version, commit, deps);
   // 新建的远端标签在 checkout 后才存在，直接使用刚核验的提交生成说明。
-  return publishRelease(candidate, tag, commit, version, deps);
+  return publishRelease(candidate, tag, commit, deps);
 }
 
 export async function createRelease(directory, version, overrides = {}) {
@@ -197,15 +197,19 @@ export async function createRelease(directory, version, overrides = {}) {
     }
     throw new Error(`Tag ${tag} is missing; create the annotated tag at the published commit and rerun.`);
   }
-  return publishRelease(candidate, tag, commit, current.version, deps);
+  return publishRelease(candidate, tag, commit, deps);
 }
 
-async function publishRelease(candidate, tag, commit, currentVersion, deps) {
+async function publishRelease(candidate, tag, commit, deps) {
   if (await releaseExists(tag, deps)) {
     await summary(`GitHub Release ${tag} already exists; skipped.`, deps);
     return { status: "skipped", tag };
   }
   const notes = await generateNotes(candidate, commit, deps);
+  // 重跑旧工作流时 checkout 仍是原提交，只有远端 main 的当前版本可标记为 Latest。
+  const manifest = await api(`repos/${deps.env.GITHUB_REPOSITORY}/contents/packages/${candidate.directory}/package.json?ref=main`, deps,
+    ["-H", "Accept: application/vnd.github.raw+json"]);
+  const currentVersion = validatePackage(manifest, candidate.directory).version;
   const temporary = await deps.makeTemp(path.join(deps.env.RUNNER_TEMP || os.tmpdir(), "pi-github-release-"));
   try {
     const notesFile = path.join(temporary, `${tag}.md`);

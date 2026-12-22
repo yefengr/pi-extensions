@@ -40,6 +40,10 @@ function fixture(options = {}) {
       }
       if (command === "gh") {
         if (args[0] === "api") {
+          if (args[1] === `repos/owner/repository/contents/packages/${DIRECTORY}/package.json?ref=main`) {
+            assert.deepEqual(args.slice(2), ["-H", "Accept: application/vnd.github.raw+json"]);
+            return { stdout: JSON.stringify({ ...CANDIDATE, version: options.mainVersion ?? VERSION }) };
+          }
           if (args[1].includes("matching-refs")) return { stdout: JSON.stringify(options.refs ?? []) };
           if (args[1].endsWith(`/tags/${TAG_SHA}`)) return { stdout: JSON.stringify({ object: { type: "commit", sha: SHA } }) };
           if (args[1].endsWith("/tags")) return { stdout: JSON.stringify({ sha: TAG_SHA }) };
@@ -162,6 +166,16 @@ test("finalize waits only for registry visibility, then tags and releases the ve
   assert.ok(f.calls.find(([, args]) => args[0] === "log")[1].includes(SHA));
 });
 
+test("retrying an older finalize preserves the newer GitHub Latest", async () => {
+  const f = fixture({
+    mainVersion: "1.2.4",
+    refs: [{ ref: `refs/tags/${TAG}`, object: { type: "commit", sha: SHA } }],
+    deps: { fetchImpl: async () => Response.json({ ...CANDIDATE, dist: { integrity: INTEGRITY } }) },
+  });
+  await runCli(["finalize", DIRECTORY, VERSION, SHA, INTEGRITY], f.deps);
+  assert.deepEqual(mutations(f.calls).map(([, args]) => [args[1], args[2], args.at(-1)]), [["create", TAG, "--latest=false"]]);
+});
+
 test("no tag or release for missing or mismatched npm tarballs", async () => {
   for (const [status, integrity, error] of [[200, "", /SHA-512/], [200, INTEGRITY, /integrity mismatch/], [404, INTEGRITY, /not visible/], [503, INTEGRITY, /HTTP 503/]]) {
     let queries = 0;
@@ -217,7 +231,7 @@ test("existing GitHub Release skips without notes or mutation", async () => {
 
 test("historical release is not latest; explicit current version remains latest", async () => {
   for (const currentVersion of [VERSION, "2.0.0"]) {
-    const f = fixture({ deps: { readPackage: async () => ({ ...CANDIDATE, version: currentVersion }) } });
+    const f = fixture({ mainVersion: currentVersion });
     await createRelease(DIRECTORY, VERSION, f.deps);
     assert.equal(mutations(f.calls)[0][1].at(-1), currentVersion === VERSION ? "--latest" : "--latest=false");
   }
