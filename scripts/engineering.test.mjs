@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { glob, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import ts from "typescript";
 
-import { PACKAGES } from "./release.mjs";
-
 const ROOT = path.resolve(import.meta.dirname, "..");
+const workspaceDirectories = (await Array.fromAsync(glob("packages/*/package.json", { cwd: ROOT })))
+  .map((file) => path.basename(path.dirname(file))).sort();
 const SHARED_OPTIONS = [
   "target", "module", "moduleResolution", "strict", "noEmit",
   "allowImportingTsExtensions", "skipLibCheck", "forceConsistentCasingInFileNames", "types",
@@ -19,11 +19,12 @@ async function json(file) {
   return JSON.parse(await readFile(path.join(ROOT, file), "utf8"));
 }
 
-test("全部发布包继承共享 TypeScript 选项且保留有效的本地文件范围", async () => {
+test("全部工作区包继承共享 TypeScript 选项且保留有效的本地文件范围", async () => {
   const base = await json("tsconfig.base.json");
   const expected = ts.convertCompilerOptionsFromJson(base.compilerOptions, ROOT);
   assert.deepEqual(expected.errors, []);
-  for (const { directory } of PACKAGES) {
+  assert.ok(workspaceDirectories.length > 0, "必须找到工作区包");
+  for (const directory of workspaceDirectories) {
     const configPath = path.join(ROOT, "packages", directory, "tsconfig.json");
     const config = await json(path.relative(ROOT, configPath));
     assert.equal(config.extends, "../../tsconfig.base.json", directory);
@@ -46,7 +47,7 @@ test("所有包的 lint 都实际应用公共规则，不因局部配置或新�
   assert.match(rootPackage.scripts.lint, /biome check scripts/);
   assert.match(rootPackage.scripts.lint, /npm run lint --workspaces(?:$|\s)/);
   assert.equal(rootPackage.scripts.lint.includes("--if-present"), false);
-  for (const { directory } of PACKAGES) {
+  for (const directory of workspaceDirectories) {
     const pkg = await json(`packages/${directory}/package.json`);
     assert.equal(pkg.scripts.lint, "biome check .", directory);
     const fixture = path.join(ROOT, "packages", directory, `lint-contract-${randomUUID()}.ts`);
@@ -71,14 +72,14 @@ test("跨包契约测试进入默认 test/verify，仓库配置不作为扩展�
   assert.match(rootPackage.scripts.test, /npm run test:contracts/);
   assert.match(rootPackage.scripts["test:contracts"], /--experimental-strip-types --test scripts\/contracts\/\*\.test\.mjs/);
   assert.match(rootPackage.scripts.verify, /npm test/);
-  for (const { directory } of PACKAGES) {
+  for (const directory of workspaceDirectories) {
     const pkg = await json(`packages/${directory}/package.json`);
     assert.equal(pkg.files.includes("tsconfig.json"), false, directory);
   }
 });
 
 test("各包使用稳定根入口、src 实现和完整的 tests 类型检查范围", async () => {
-  for (const { directory } of PACKAGES) {
+  for (const directory of workspaceDirectories) {
     const packageDir = path.join(ROOT, "packages", directory);
     const entries = await readdir(packageDir, { withFileTypes: true });
     const rootSources = entries.filter((entry) => entry.isFile() && entry.name.endsWith(".ts") && !entry.name.endsWith(".config.ts")).map((entry) => entry.name);
@@ -106,8 +107,8 @@ test("各包使用稳定根入口、src 实现和完整的 tests 类型检查范
   }
 });
 
-function run(command, args, cwd) {
-  const result = spawnSync(command, args, { cwd, encoding: "utf8", timeout: 60_000 });
+function run(command, args, cwd, env = process.env) {
+  const result = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout: 60_000 });
   assert.ifError(result.error);
   assert.equal(result.status, 0, `${command} ${args.join(" ")}\n${result.stdout}\n${result.stderr}`);
   return result.stdout;
@@ -148,11 +149,21 @@ test("真实 tarball 包含完整公开入口，排除测试，并可由 Pi 一�
   try {
     const extensionPaths = [];
     let notifyPackage;
-    for (const { directory, name } of PACKAGES) {
-      const [packed] = JSON.parse(run(process.execPath, [npmCli(), "pack", "--json", "--workspace", name, "--pack-destination", sandbox], ROOT));
+    for (const directory of workspaceDirectories) {
       const expected = await json(`packages/${directory}/package.json`);
-      assert.equal(packed.name, name, directory);
+      const extracted = path.join(sandbox, directory);
+      await mkdir(extracted);
+      const [packed] = JSON.parse(run(process.execPath, [npmCli(), "pack", "--json", "--workspace", expected.name, "--pack-destination", extracted], ROOT));
+      assert.equal(packed.name, expected.name, directory);
       assert.equal(packed.version, expected.version, directory);
+      if (directory === "pi-monitor") {
+        const output = path.join(sandbox, "github-output");
+        run(process.execPath, ["scripts/release.mjs", "validate-artifact"], ROOT, {
+          ...process.env, GITHUB_OUTPUT: output, ARTIFACT_DIRECTORY: extracted,
+          PACKAGE_DIRECTORY: directory, PACKAGE_NAME: expected.name, PACKAGE_VERSION: expected.version,
+        });
+        assert.equal(await readFile(output, "utf8"), `tarball=${path.join(extracted, packed.filename)}\nintegrity=${packed.integrity}\n`);
+      }
       const files = new Set(packed.files.map(({ path: file }) => file));
       assert.equal([...files].some((file) => /(^|\/)(tests?|__tests__)(\/|$)/.test(file)), false, directory);
       assert.equal(files.has("tsconfig.json"), false, directory);
@@ -163,9 +174,7 @@ test("真实 tarball 包含完整公开入口，排除测试，并可由 Pi 一�
       for (const file of sourceFiles.filter((file) => file.endsWith(".ts"))) {
         assert.equal(files.has(`src/${file.split(path.sep).join("/")}`), true, `${directory}/src/${file}`);
       }
-      const extracted = path.join(sandbox, directory);
-      await mkdir(extracted);
-      run("tar", ["-xzf", path.join(sandbox, packed.filename), "-C", extracted], ROOT);
+      run("tar", ["-xzf", path.join(extracted, packed.filename), "-C", extracted], ROOT);
       const packageDir = path.join(extracted, "package");
       extensionPaths.push(path.join(packageDir, "index.ts"));
       if (directory === "pi-notify") notifyPackage = { directory: packageDir, version: expected.version };

@@ -10,6 +10,7 @@ const TAG_SHA = "c".repeat(40);
 const VERSION = "1.2.3";
 const DIRECTORY = PACKAGES[0].directory;
 const TAG = `${DIRECTORY}-v${VERSION}`;
+const INTEGRITY = `sha512-${Buffer.alloc(64).toString("base64")}`;
 const CANDIDATE = { ...PACKAGES[0], version: VERSION };
 const missingRelease = () => Object.assign(new Error("release not found"), { code: 1, stderr: "release not found\n" });
 
@@ -39,6 +40,10 @@ function fixture(options = {}) {
       }
       if (command === "gh") {
         if (args[0] === "api") {
+          if (args[1] === `repos/owner/repository/contents/packages/${DIRECTORY}/package.json?ref=main`) {
+            assert.deepEqual(args.slice(2), ["-H", "Accept: application/vnd.github.raw+json"]);
+            return { stdout: JSON.stringify({ ...CANDIDATE, version: options.mainVersion ?? VERSION }) };
+          }
           if (args[1].includes("matching-refs")) return { stdout: JSON.stringify(options.refs ?? []) };
           if (args[1].endsWith(`/tags/${TAG_SHA}`)) return { stdout: JSON.stringify({ object: { type: "commit", sha: SHA } }) };
           if (args[1].endsWith("/tags")) return { stdout: JSON.stringify({ sha: TAG_SHA }) };
@@ -60,7 +65,7 @@ function fixture(options = {}) {
 const mutations = (calls) => calls.filter(([command, args]) => command === "gh" && (args.includes("POST") || args[1] === "create"));
 
 test("package directories are allowlisted before reading or executing anything", async () => {
-  for (const directory of [undefined, "", "../pi-notify", "other", "$(touch file)"]) {
+  for (const directory of [undefined, "", "../pi-monitor", "pi-notify", "pi-task-efficiency", "pi-task-status", "other", "$(touch file)"]) {
     const f = fixture();
     await assert.rejects(createTag(directory, VERSION, SHA, f.deps), /allowlisted/);
     await assert.rejects(createRelease(directory, undefined, f.deps), /allowlisted/);
@@ -85,7 +90,7 @@ test("tag requires a full 40-character commit SHA", async () => {
   }
 });
 
-test("tag reads the manifest at the staged commit and rejects version mismatch", async () => {
+test("tag reads the manifest at the published commit and rejects version mismatch", async () => {
   const f = fixture({ run: async (command, args) => {
     assert.equal(command, "git");
     assert.deepEqual(args, ["show", `${SHA}:packages/${DIRECTORY}/package.json`]);
@@ -149,14 +154,39 @@ test("missing release tag fails with manual recovery guidance on manual runs", a
   assert.equal(mutations(f.calls).length, 0);
 });
 
-test("missing release tag is skipped on scheduled runs", async () => {
-  const f = fixture({ env: { GITHUB_EVENT_NAME: "schedule" }, run: async (command, args) => {
-    if (command === "git" && args[0] === "for-each-ref") return { stdout: "" };
-    if (command === "gh" && args[1]?.includes("matching-refs")) return { stdout: "[]" };
-    return { stdout: "" };
+test("finalize waits only for registry visibility, then tags and releases the verified commit", async () => {
+  let queries = 0;
+  const f = fixture({ deps: {
+    delay: async () => {},
+    fetchImpl: async () => ++queries === 1 ? new Response(null, { status: 404 }) : Response.json({ ...CANDIDATE, dist: { integrity: INTEGRITY } }),
   } });
-  assert.equal((await createRelease(DIRECTORY, undefined, f.deps)).status, "missing-tag");
-  assert.equal(mutations(f.calls).length, 0);
+  assert.equal((await runCli(["finalize", DIRECTORY, VERSION, SHA, INTEGRITY], f.deps)).status, "created");
+  assert.equal(queries, 2);
+  assert.deepEqual(mutations(f.calls).map(([, args]) => args[1]), ["repos/owner/repository/git/tags", "repos/owner/repository/git/refs", "create"]);
+  assert.ok(f.calls.find(([, args]) => args[0] === "log")[1].includes(SHA));
+});
+
+test("retrying an older finalize preserves the newer GitHub Latest", async () => {
+  const f = fixture({
+    mainVersion: "1.2.4",
+    refs: [{ ref: `refs/tags/${TAG}`, object: { type: "commit", sha: SHA } }],
+    deps: { fetchImpl: async () => Response.json({ ...CANDIDATE, dist: { integrity: INTEGRITY } }) },
+  });
+  await runCli(["finalize", DIRECTORY, VERSION, SHA, INTEGRITY], f.deps);
+  assert.deepEqual(mutations(f.calls).map(([, args]) => [args[1], args[2], args.at(-1)]), [["create", TAG, "--latest=false"]]);
+});
+
+test("no tag or release for missing or mismatched npm tarballs", async () => {
+  for (const [status, integrity, error] of [[200, "", /SHA-512/], [200, INTEGRITY, /integrity mismatch/], [404, INTEGRITY, /not visible/], [503, INTEGRITY, /HTTP 503/]]) {
+    let queries = 0;
+    const f = fixture({ deps: {
+      delay: async () => {},
+      fetchImpl: async () => { queries++; return Response.json({ ...CANDIDATE, dist: { integrity: "other" } }, { status }); },
+    } });
+    await assert.rejects(runCli(["finalize", DIRECTORY, VERSION, SHA, integrity], f.deps), error);
+    assert.equal(queries, status === 404 ? 5 : Number(Boolean(integrity)));
+    assert.deepEqual(f.calls, []);
+  }
 });
 
 test("remote tag with a stale local checkout fails instead of skipping", async () => {
@@ -170,12 +200,12 @@ test("remote tag with a stale local checkout fails instead of skipping", async (
   await assert.rejects(createRelease(DIRECTORY, undefined, f.deps), /exists on the remote but not in the local checkout/);
 });
 
-test("registry 404 skips as pending without invoking gh", async () => {
+test("manual release rejects missing npm versions without invoking gh", async () => {
   const f = fixture({ deps: { fetchImpl: async (url) => {
-    assert.equal(url, "https://registry.npmjs.org/%40yefengr%2Fpi-notify/1.2.3");
+    assert.equal(url, "https://registry.npmjs.org/%40yefengr%2Fpi-monitor/1.2.3");
     return new Response(null, { status: 404 });
   } } });
-  assert.equal((await createRelease(DIRECTORY, undefined, f.deps)).status, "pending");
+  await assert.rejects(createRelease(DIRECTORY, undefined, f.deps), /not public/);
   assert.ok(f.calls.every(([command]) => command !== "gh"));
 });
 
@@ -186,7 +216,7 @@ test("registry 200 creates verified current release with notes and latest", asyn
     "release", "create", TAG, "--repo", "owner/repository", "--verify-tag", "--title", `${DIRECTORY} ${VERSION}`,
     "--notes-file", path.join("/runner/temporary", `${TAG}.md`), "--latest",
   ]]]);
-  assert.match(f.writes[0][1], /https:\/\/www.npmjs.com\/package\/@yefengr\/pi-notify\/v\/1.2.3/);
+  assert.match(f.writes[0][1], /https:\/\/www.npmjs.com\/package\/@yefengr\/pi-monitor\/v\/1.2.3/);
   assert.match(f.writes[0][1], /actions\/runs\/123/);
   assert.match(f.writes[0][1], /## 变更\n\n- fix: 修复问题\n- feat: 新功能/);
   assert.deepEqual(f.calls.at(-1), ["remove", ["/runner/temporary", { recursive: true, force: true }]]);
@@ -201,13 +231,13 @@ test("existing GitHub Release skips without notes or mutation", async () => {
 
 test("historical release is not latest; explicit current version remains latest", async () => {
   for (const currentVersion of [VERSION, "2.0.0"]) {
-    const f = fixture({ deps: { readPackage: async () => ({ ...CANDIDATE, version: currentVersion }) } });
+    const f = fixture({ mainVersion: currentVersion });
     await createRelease(DIRECTORY, VERSION, f.deps);
     assert.equal(mutations(f.calls)[0][1].at(-1), currentVersion === VERSION ? "--latest" : "--latest=false");
   }
 });
 
-test("notes skip unpublished staged tags and use nearest published package tag", async () => {
+test("notes skip unpublished tags and use nearest published package tag", async () => {
   const tags = [`${DIRECTORY}-v1.2.2`, `${DIRECTORY}-v1.2.1`, `${DIRECTORY}-v1.2.0`];
   const queried = [];
   const f = fixture({ run: async (_, args) => {
@@ -216,13 +246,13 @@ test("notes skip unpublished staged tags and use nearest published package tag",
       assert.deepEqual(args, ["tag", "--merged", PARENT, "--list", `${DIRECTORY}-v*`, "--sort=-version:refname"]);
       return { stdout: [`${DIRECTORY}-v1.3.0-beta.1`, ...tags].join("\n") };
     }
-    assert.deepEqual(args, ["log", "--no-merges", "--format=- %s", `${tags[1]}..${TAG}`, "--", `packages/${DIRECTORY}`]);
+    assert.deepEqual(args, ["log", "--no-merges", "--format=- %s", `${tags[1]}..${SHA}`, "--", `packages/${DIRECTORY}`]);
     return { stdout: "- feat: change\n" };
   }, deps: { fetchImpl: async (url) => {
     queried.push(url);
     return url.endsWith("1.2.2") ? new Response(null, { status: 404 }) : Response.json({ ...CANDIDATE, version: "1.2.1" });
   } } });
-  const notes = await generateNotes(CANDIDATE, TAG, SHA, f.deps);
+  const notes = await generateNotes(CANDIDATE, SHA, f.deps);
   assert.equal(queried.length, 2);
   assert.match(notes, /- feat: change/);
   assert.doesNotMatch(notes, /发布记录/);
@@ -231,10 +261,10 @@ test("notes skip unpublished staged tags and use nearest published package tag",
 test("root commit uses all history without failed parent lookup", async () => {
   const f = fixture({ run: async (_, args) => {
     if (args[0] === "rev-list") return { stdout: `${SHA}\n` };
-    assert.deepEqual(args, ["log", "--no-merges", "--format=- %s", TAG, "--", `packages/${DIRECTORY}`]);
+    assert.deepEqual(args, ["log", "--no-merges", "--format=- %s", SHA, "--", `packages/${DIRECTORY}`]);
     return { stdout: "" };
   } });
-  assert.match(await generateNotes(CANDIDATE, TAG, SHA, f.deps), /自 首个版本/);
+  assert.match(await generateNotes(CANDIDATE, SHA, f.deps), /自 首个版本/);
 });
 
 test("registry failures and malformed 200 responses fail closed", async () => {
@@ -253,7 +283,7 @@ test("registry failures and malformed 200 responses fail closed", async () => {
 test("previous tag registry failures cannot silently fall back to full history", async () => {
   const f = fixture({ run: async (_, args) => ({ stdout: args[0] === "rev-list" ? `${SHA} ${PARENT}` : `${DIRECTORY}-v1.2.2` }),
     deps: { fetchImpl: async () => { throw new Error("registry offline"); } } });
-  await assert.rejects(generateNotes(CANDIDATE, TAG, SHA, f.deps), /registry offline/);
+  await assert.rejects(generateNotes(CANDIDATE, SHA, f.deps), /registry offline/);
   assert.equal(f.calls.some(([, args]) => args[0] === "log"), false);
 });
 
@@ -287,14 +317,12 @@ test("credentials and repository are required without executing commands", async
 });
 
 test("CLI strictly checks command and argument counts before side effects", async () => {
-  for (const args of [[], ["unknown"], ["tag"], ["tag", DIRECTORY, VERSION], ["tag", DIRECTORY, VERSION, SHA, "extra"],
+  for (const args of [[], ["unknown"], ["tag", DIRECTORY, VERSION, SHA], ["finalize", DIRECTORY, VERSION, SHA],
     ["release"], ["release", DIRECTORY, VERSION, "extra"]]) {
     const f = fixture();
     await assert.rejects(runCli(args, f.deps), /Usage:/);
     assert.deepEqual(f.calls, []);
   }
-  const tag = fixture();
-  assert.equal((await runCli(["tag", DIRECTORY, VERSION, SHA], tag.deps)).status, "created");
   const release = fixture({ exists: true });
   assert.equal((await runCli(["release", DIRECTORY], release.deps)).status, "skipped");
 });

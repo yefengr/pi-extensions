@@ -1,19 +1,37 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import {
-  PACKAGES, createPlan, isPublished, packageMatrix, readPreviousVersion, selectPackages,
+  PACKAGES, createPlan, isPublished, readPreviousVersion, selectPackages,
   validateArtifact, validateNpmVersion, validatePackage, validateVersion,
 } from "./release.mjs";
 
 const BEFORE = "a".repeat(40);
 const push = { eventName: "push", ref: "refs/heads/main", before: BEFORE };
 
-test("package matrix is derived from the shared package list", () => {
-  assert.deepEqual(packageMatrix(), { include: PACKAGES.map(({ directory }) => ({ directory })) });
+test("only the four direct publishers are available on push and manual dispatch", async () => {
+  const workflow = await readFile(".github/workflows/release.yml", "utf8");
+  const choices = [...workflow.matchAll(/- "(@yefengr\/pi-[\w-]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(choices, PACKAGES.map((entry) => entry.name));
+  assert.deepEqual(PACKAGES.map((entry) => entry.directory).sort(), ["pi-monitor", "pi-provider-manager", "pi-subagents", "pi-worktree"]);
+  for (const directory of ["pi-notify", "pi-task-efficiency", "pi-task-status"]) {
+    assert.throws(() => selectPackages("workflow_dispatch", push.ref, `@yefengr/${directory}`), /allowlisted/);
+  }
+});
+
+test("only the publish job gets OIDC and only finalize writes repository contents", async () => {
+  const caller = await readFile(".github/workflows/release.yml", "utf8");
+  const workflow = await readFile(".github/workflows/publish-package.yml", "utf8");
+  assert.match(caller, /publish:\n[\s\S]*id-token: write[\s\S]*uses: \.\/\.github\/workflows\/publish-package\.yml/);
+  const [pack, publish, finalize] = workflow.split(/\n {2}(?:publish|finalize):\n/);
+  assert.doesNotMatch(pack, /: write/);
+  assert.match(publish, /id-token: write[\s\S]*npm publish "\$TARBALL"/);
+  assert.doesNotMatch(publish, /contents: write/);
+  assert.match(finalize, /needs: publish[\s\S]*contents: write[\s\S]*needs\.publish\.outputs\.integrity/);
+  assert.doesNotMatch(finalize, /id-token: write/);
 });
 
 const candidate = { ...PACKAGES[0], version: "1.2.3" };
@@ -172,7 +190,7 @@ test("git reader distinguishes absent files from commit, tree, and blob errors",
 
 test("HTTP 200 requires exact registry identity and uses bounded request", async () => {
   assert.equal(await isPublished(candidate, { fetchImpl: async (url, options) => {
-    assert.equal(url, "https://registry.npmjs.org/%40yefengr%2Fpi-notify/1.2.3");
+    assert.equal(url, "https://registry.npmjs.org/%40yefengr%2Fpi-monitor/1.2.3");
     assert.equal(options.redirect, "error");
     assert.ok(options.signal instanceof AbortSignal);
     return Response.json(candidate);
@@ -215,9 +233,9 @@ test("registry errors fail the whole plan, not a partial release matrix", async 
   })), /registry failed/);
 });
 
-test("npm 11.15.0 is the minimum stable staged publishing version", () => {
-  for (const version of ["11.15.0", "11.19.1", "12.0.0"]) validateNpmVersion(version);
-  for (const version of ["10.99.0", "11.14.99", "11.15.0-beta", "invalid"]) {
+test("npm 11.5.1 is the minimum stable trusted publishing version", () => {
+  for (const version of ["11.5.1", "11.6.0", "11.19.1", "12.0.0"]) validateNpmVersion(version);
+  for (const version of ["10.99.0", "11.4.99", "11.5.0", "11.5.1-beta", "invalid"]) {
     assert.throws(() => validateNpmVersion(version));
   }
 });

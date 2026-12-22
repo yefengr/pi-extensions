@@ -14,9 +14,9 @@
 | `packages/pi-provider-manager` | 供应商、账号与会话模型分组 |
 | `packages/pi-worktree` | Pi 管理的 Git 工作树、持久会话迁移与自动续跑 |
 | `scripts/` | 发布计划、产物校验、GitHub Release 和文档链接检查 |
-| `.github/workflows/` | CI、npm 待审发布、发布后创建 Release |
+| `.github/workflows/` | CI、npm 直接发布、标签和 GitHub Release |
 
-`scripts/release.mjs` 中的 `PACKAGES` 是发布包清单的唯一真源；新增、删除或重命名包时同步修改它和本文件的结构表。
+`scripts/release.mjs` 中的 `PACKAGES` 是发布白名单，不是工作区清单。工程检查覆盖全部工作区；只有明确授权直发的包才能加入白名单，并同步 `release.yml` 手动选项。
 
 ## 常用命令
 
@@ -36,7 +36,7 @@ npm run pack:dry-run
 
 ## CI
 
-`.github/workflows/ci.yml` 按改动类型拆分：
+`.github/workflows/ci.yml` 在 PR、手动触发或发版复用时执行，合入 `main` 不再单独跑一轮。按改动类型拆分：
 
 - `changes` 判断是否只有文档改动；
 - `docs` 检查改动中的空白错误和已跟踪文档的站内链接；
@@ -49,16 +49,11 @@ npm run pack:dry-run
 
 ## 发布
 
-发布使用手动语义化版本和 npm Trusted Publishing（GitHub Actions OIDC），不需要 npm token。`.node-version` 是日常开发、CI 主流程与发布打包的主版本；Node 22.19 是 `engines` 声明的最低支持版本，由 CI 的 `compat` 作业单独验证。推送 `main` 且某个包的 `package.json` 版本变化时，`release.yml` 会：
+**白名单内的扩展升版合入 `main` 即触发 npm 公开发布，无人工审批。** 合入升版前必须取得发布授权。手动语义化升版时同步提交包清单和根锁文件。不改版本不会自动发布，已公开版本跳过。
 
-1. 比较版本并查询 npm registry，跳过版本未变或已公开的包；
-2. 运行可复用的 CI 检查和包的 `prepublishOnly`，打出 tarball 并校验身份；
-3. 用 `npm stage publish` 把 tarball 提交到 npm 待审区；
-4. 为本次提交创建 `<包目录>-v<版本>` 注解标签，例如 `pi-notify-v0.3.4`。
+`release.yml` 对候选版本复用完整 CI，再按包独立执行 `publish-package.yml`：包级检查和打包、OIDC 直发、核验 npm 包名/版本/SHA-512、创建注解标签和 GitHub Release。打包、OIDC、GitHub 写入使用不同作业，不添加 npm token。存在依赖顺序时先发布依赖，再发布消费者。
 
-提交待审不等于公开上线；维护者需在 npmjs.com 的 Staged Packages 中核对并用 2FA 批准。批准后由 `.github/workflows/github-release.yml` 定时检查 npm，版本上线后基于已有标签创建 GitHub Release；定时运行时标签缺失会输出警告并跳过，手动运行会失败并提示先补打标签。完整步骤与故障处理见 README 的 Publishing 部分。
-
-发布顺序：先发布被其他包依赖的包，再发布消费者；同一版本不要重复提交，已存在待审条目时先处理旧条目。
+npm 已公开但后续失败时只重试原运行的 `finalize`，不要重复上传。已有标签可手动补建 GitHub Release。配置和操作见 [Publishing](README.md#publishing)。
 
 ## 依赖更新
 
