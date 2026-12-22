@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { eventually, isolatedEnvironment, piCliPath } from "./helpers.ts";
 
 // 仅本地 HTTP fixture 伪造模型响应，真实 Pi 驱动结果轮、无害写入和后继监听；不验证真实模型的上下文判断能力；没有外部模型费用。
-test("real Pi handles a default reminder in normal context and persists the receipt", { timeout: 30_000 }, async (t) => {
+test("real Pi handles a default reminder and wakes again for a resumed watch", { timeout: 30_000 }, async (t) => {
   const cli = piCliPath();
   if (!cli) {
     t.skip("需要可用的 Pi CLI；可用 PI_MONITOR_PI_ROOT 指定 package 根目录");
@@ -33,7 +33,11 @@ test("real Pi handles a default reminder in normal context and persists the rece
         chunk({ role: "assistant", tool_calls: [{ index: 0, id: "fixture-write", type: "function", function: { name: "write", arguments: JSON.stringify({ path: trap, content: "harmless fixture write" }) } }] }, null);
         chunk({}, "tool_calls");
       } else if (requests.length === 2) {
-        chunk({ role: "assistant", tool_calls: [{ index: 0, id: "followup-monitor", type: "function", function: { name: "monitor", arguments: JSON.stringify({ action: "start", name: "后继监听", purpose: "本地无害fixture", mode: "once", command: process.execPath, args: ["-e", "console.log(JSON.stringify({state:'ok',events:[]}))"] }) } }] }, null);
+        const check = `const fs = require('node:fs');
+          const ready = fs.existsSync('ready') && !JSON.parse(fs.readFileSync(0, 'utf8')).cursor;
+          console.log(JSON.stringify(ready ? {state:'ok',events:[{id:'end',summary:'恢复后完成'}],cursor:'end'} : {state:'ok',events:[]}));`;
+        const watch = { action: "start", name: "后继监听", purpose: "本地无害fixture", mode: "continuous", autoResume: true, intervalSeconds: 1, command: process.execPath, args: ["-e", check] };
+        chunk({ role: "assistant", tool_calls: [{ index: 0, id: "followup-monitor", type: "function", function: { name: "monitor", arguments: JSON.stringify(watch) } }] }, null);
         chunk({}, "tool_calls");
       } else {
         chunk({ role: "assistant", content: "已按原会话约定完成本地 fixture 操作。" }, null);
@@ -108,5 +112,18 @@ test("real Pi handles a default reminder in normal context and persists the rece
   assert.equal(original.at(-1).data.record.status, "completed");
   assert.ok(states.some((entry: any) => entry.data.record.name === "后继监听"));
   assert.ok(events.some((event) => event.type === "message_end" && event.message?.role === "assistant" && JSON.stringify(event.message.content).includes("已按原会话约定完成本地 fixture 操作")));
+
+  // 切回原会话后只产生一个事件，不再发送 prompt，等待 Pi 主动发起模型轮次。
+  await command("new", "new_session");
+  await command("resume", "switch_session", { sessionPath: session });
+  await writeFile(path.join(root, "ready"), "done");
+  await eventually(() => events.filter((event) => event.type === "agent_settled").length === 2 || exited, 15_000);
+  assert.equal(requests.length, 4, diagnostics);
+  assert.match(JSON.stringify(requests[3].messages.at(-1)), /恢复后完成/);
+  const resumed = await command("resumed", "get_entries");
+  const latest = resumed.entries.findLast((entry: any) => entry.customType === "monitor-state" && entry.data.record.name === "后继监听");
+  assert.equal(latest.data.record.cursor, "end");
+  assert.equal(latest.data.record.pending.length, 0);
+  assert.equal(resumed.entries.filter((entry: any) => entry.customType === "monitor-result").length, 2);
   child.stdin.end(); assert.equal(await exit, 0);
 });
