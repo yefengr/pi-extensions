@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.6.1
+
+- Distinguish technical plan reviews from code reviews in the bundled orchestration skill. Clarify blind assessments, same-session comparisons, targeted reviews of revised plans, and handoff of the approved version to implementers.
+
 ## 0.6.0
 
 - Report background activity through `pi:background:state` until running and queued work has actually settled.
