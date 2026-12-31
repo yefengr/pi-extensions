@@ -230,7 +230,7 @@ ${guidelines}
 				thinking: Type.Optional(
 					Type.String({
 						description:
-							"Thinking level: off, minimal, low, medium, high, xhigh. Overrides agent default.",
+							"Thinking level: off, minimal, low, medium, high, xhigh, max. Supported levels vary by model. Overrides agent default.",
 					}),
 				),
 				max_turns: Type.Optional(

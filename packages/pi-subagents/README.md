@@ -123,7 +123,7 @@ Launch or resume a sub-agent.
 | `description`       | string       | yes      | Short 3-5 word summary (shown in UI)                             |
 | `subagent_type`     | string       | yes      | Agent type (built-in or custom)                                  |
 | `model`             | string       | no       | Model — `provider/modelId` or fuzzy name (`"haiku"`, `"sonnet"`) |
-| `thinking`          | string       | no       | Thinking level: off, minimal, low, medium, high, xhigh           |
+| `thinking`          | string       | no       | Thinking level: off, minimal, low, medium, high, xhigh, max. Supported levels vary by model. |
 | `max_turns`         | integer      | no       | Strict hard maximum for model turns; can only tighten the configured limit |
 | `wrap_up_turns`     | integer      | no       | Turns reserved within `max_turns` for a final response; defaults from the profile or global setting |
 | `max_duration_seconds` | integer   | no       | Execution-time limit in seconds; can only tighten the configured limit |

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.6.2
+
+- List `max` in the `subagent` tool's `thinking` parameter description and README. Supported levels vary by model.
+
 ## 0.6.1
 
 - Distinguish technical plan reviews from code reviews in the bundled orchestration skill. Clarify blind assessments, same-session comparisons, targeted reviews of revised plans, and handoff of the approved version to implementers.
